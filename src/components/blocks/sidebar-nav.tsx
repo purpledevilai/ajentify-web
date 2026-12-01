@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Wrench, Plug, Layers, FileText, FileJson2, FolderTree, KeyRound, BarChart3, MessagesSquare, MessageSquare, Webhook, CreditCard, Building2, Phone } from "lucide-react";
+import { Bot, Wrench, Plug, Blocks, Layers, FileText, FileJson2, FolderTree, KeyRound, BarChart3, MessagesSquare, MessageSquare, Webhook, CreditCard, Building2, Phone } from "lucide-react";
 import { Logo } from "@/components/primitives/logo";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +15,7 @@ const items: Array<{
   { href: "/app/agents", label: "Agents", icon: Bot },
   { href: "/app/tools", label: "Tools", icon: Wrench },
   { href: "/app/mcp-connections", label: "MCP Connections", icon: Plug },
+  { href: "/app/integrations", label: "Integrations", icon: Blocks },
   { href: "/app/documents", label: "Documents", icon: FileJson2 },
   { href: "/app/filesystems", label: "Filesystems", icon: FolderTree },
   { href: "/app/phone-numbers", label: "Phone Numbers", icon: Phone },

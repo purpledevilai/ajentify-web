@@ -13,8 +13,11 @@ export const DEFAULT_TOOL_CATEGORY_ORDER = [
   "Web Search",
   "Data Window",
   "Gmail",
-  "Outlook",
   "Google Calendar",
+  "Google Sheets",
+  "Google Docs",
+  "Google Drive",
+  "Outlook",
   "Google Maps",
   "Web Chat",
 ] as const;
@@ -81,15 +84,27 @@ export const TOOL_CATEGORY_COPY: Record<
   },
   Gmail: {
     description:
-      "Full Gmail access for listing, reading, drafting, sending, labeling, and archiving mail through a connected Google integration. Give the agent a focused subset (for example, list, get, and send) rather than every tool unless it truly needs full mailbox management. Ensure Gmail is connected under Integrations before relying on these tools.",
-  },
-  Outlook: {
-    description:
-      "Microsoft 365 mail and folders — the Outlook counterpart to Gmail. Includes listing, reading, drafting, replies, folder moves, and lifecycle actions. Connect Outlook in Integrations first, then attach only the operations this agent is allowed to perform.",
+      "Search, read, draft, send, label and archive mail in a connected Gmail account. Connect the account under Integrations (/app/integrations) and put its integration id in the agent's prompt. The integration's read / write access limits what these tools can do, so attach only the ones this agent needs.",
   },
   "Google Calendar": {
     description:
-      "List calendars and create, read, update, or delete events. Use for scheduling assistants that need to check availability or book meetings. Pair with get_time so the agent knows what \"now\" means. Requires Google Calendar access on your integration.",
+      "List calendars and create, read, update or delete events — for agents that check availability or book meetings; pair with get_time so the agent knows what \"now\" means. Connect the account under Integrations (/app/integrations) and put its integration id in the agent's prompt. The integration's read / write access limits what these tools can do.",
+  },
+  "Google Sheets": {
+    description:
+      "Read and update spreadsheets in a connected Google account — look up rows, append records, keep a tracker current. Connect the account under Integrations (/app/integrations) and put its integration id in the agent's prompt. The integration's read / write access limits what these tools can do.",
+  },
+  "Google Docs": {
+    description:
+      "Read and write documents in a connected Google account — pull a doc into the conversation, or draft and edit one. Connect the account under Integrations (/app/integrations) and put its integration id in the agent's prompt. The integration's read / write access limits what these tools can do.",
+  },
+  "Google Drive": {
+    description:
+      "Search, read and organise files in a connected Google Drive. Connect the account under Integrations (/app/integrations) and put its integration id in the agent's prompt. The integration's read / write access limits what these tools can do.",
+  },
+  Outlook: {
+    description:
+      "Microsoft 365 mail — the Outlook counterpart to Gmail: list, read, draft, reply, send and move messages between folders. Connect the account under Integrations (/app/integrations) and put its integration id in the agent's prompt. The integration's read / write access limits what these tools can do.",
   },
   "Google Maps": {
     description:

@@ -17,6 +17,12 @@ import {
   useMcpConnectionsStore,
   mcpConnectionsActions,
 } from "@/lib/stores/mcp-connections-store";
+import { useAgentsStore } from "@/lib/stores/agents-store";
+import {
+  deletedMessage,
+  detachConfirmSentence,
+  removedFromAgentsSuffix,
+} from "@/lib/agents/detach-copy";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/date";
 import type { ApiMcpConnection } from "@/types/api";
 
@@ -28,6 +34,10 @@ export default function McpConnectionsPage() {
   const loading = useMcpConnectionsStore((s) => s.loading);
   const error = useMcpConnectionsStore((s) => s.error);
   const ensureLoaded = useMcpConnectionsStore((s) => s.ensureLoaded);
+  // The delete confirmation names the agents a connection will be removed from.
+  const agents = useAgentsStore((s) => s.data);
+  const agentsLoaded = useAgentsStore((s) => s.loaded);
+  const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
 
   const [bulkMode, setBulkMode] = useState(false);
   const [query, setQuery] = useState("");
@@ -37,8 +47,12 @@ export default function McpConnectionsPage() {
   });
 
   useEffect(() => {
-    if (orgId) ensureLoaded();
-  }, [orgId, ensureLoaded]);
+    if (orgId) {
+      ensureLoaded();
+      // Best effort: the dialog has neutral copy for when this has not landed.
+      ensureAgents().catch(() => undefined);
+    }
+  }, [orgId, ensureLoaded, ensureAgents]);
 
   const columns = useMemo<ColumnDef<ApiMcpConnection>[]>(
     () => [
@@ -127,26 +141,38 @@ export default function McpConnectionsPage() {
             rows.length === 1
               ? "Delete this MCP connection?"
               : `Delete ${rows.length} MCP connections?`,
-          description: () =>
-            "Agents that reference the connection will lose its tools. This cannot be undone.",
+          description: (rows) =>
+            `${detachConfirmSentence({
+              kind: "mcp_connection",
+              ids: rows.map((r) => r.mcp_connection_id),
+              agents: agentsLoaded ? agents : null,
+            })} This cannot be undone.`,
           confirmLabel: "Delete",
         },
-        successMessage: (rows) =>
-          `Deleted ${rows.length} ${rows.length === 1 ? "connection" : "connections"}`,
         async run(rows) {
           const results = await Promise.allSettled(
             rows.map((r) => mcpConnectionsActions.delete(r.mcp_connection_id))
           );
+          // Agents the API removed the deleted connections from.
+          const detached = results.flatMap((r) =>
+            r.status === "fulfilled" ? r.value : []
+          );
           const failed = results.filter((r) => r.status === "rejected").length;
           if (failed > 0) {
             throw new Error(
-              `Deleted ${rows.length - failed} of ${rows.length} connections · ${failed} failed`
+              `Deleted ${rows.length - failed} of ${rows.length} connections · ${failed} failed${removedFromAgentsSuffix(detached)}`
             );
           }
+          return deletedMessage(
+            rows.length === 1
+              ? `"${rows[0].name}"`
+              : `${rows.length} connections`,
+            detached
+          );
         },
       },
     ],
-    []
+    [agents, agentsLoaded]
   );
 
   return (

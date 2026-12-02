@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/primitives/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,6 +16,11 @@ import {
   useMcpConnectionsStore,
   mcpConnectionsActions,
 } from "@/lib/stores/mcp-connections-store";
+import { useAgentsStore } from "@/lib/stores/agents-store";
+import {
+  deletedMessage,
+  detachConfirmSentence,
+} from "@/lib/agents/detach-copy";
 import { discoverMcp, listMcpTools, startMcpOAuth } from "@/lib/mcp/connect";
 import { getErrorMessage } from "@/lib/api/errors";
 import type { ApiMcpConnection, McpToolDef } from "@/types/api";
@@ -27,6 +33,10 @@ function McpConnectionBuilder() {
   const connectionId = params.mcp_connection_id;
 
   const getById = useMcpConnectionsStore((s) => s.getById);
+  // The delete confirmation names the agents this connection will be removed from.
+  const agents = useAgentsStore((s) => s.data);
+  const agentsLoaded = useAgentsStore((s) => s.loaded);
+  const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
 
   const [connection, setConnection] = useState<ApiMcpConnection | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -44,6 +54,10 @@ function McpConnectionBuilder() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // The dialog's "which agents" sentence as it read when Delete was pressed:
+  // the delete takes the connection off the cached agents, which would
+  // otherwise rewrite the still-open dialog to "No agents use it."
+  const [usedByAtDelete, setUsedByAtDelete] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +77,11 @@ function McpConnectionBuilder() {
       cancelled = true;
     };
   }, [connectionId, getById]);
+
+  useEffect(() => {
+    // Best effort: the dialog has neutral copy for when this has not landed.
+    ensureAgents().catch(() => undefined);
+  }, [ensureAgents]);
 
   async function refreshTools(conn: ApiMcpConnection) {
     setToolsError(null);
@@ -131,15 +150,26 @@ function McpConnectionBuilder() {
     }
   }
 
+  const usedBy = detachConfirmSentence({
+    kind: "mcp_connection",
+    ids: [connectionId],
+    agents: agentsLoaded ? agents : null,
+  });
+
   async function onDelete() {
     if (!connection) return;
     setDeleting(true);
+    setUsedByAtDelete(usedBy);
     try {
-      await mcpConnectionsActions.delete(connection.mcp_connection_id);
+      const detached = await mcpConnectionsActions.delete(
+        connection.mcp_connection_id
+      );
+      toast.success(deletedMessage(`"${connection.name}"`, detached));
       router.push("/app/mcp-connections");
     } catch (err: unknown) {
       setSaveError(getErrorMessage(err, "Could not delete the connection"));
       setDeleting(false);
+      setUsedByAtDelete(null);
       setConfirmDelete(false);
     }
   }
@@ -299,7 +329,7 @@ function McpConnectionBuilder() {
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title="Delete this MCP connection?"
-        description="Agents that reference it will lose its tools. This cannot be undone."
+        description={`${usedByAtDelete ?? usedBy} This cannot be undone.`}
         confirmLabel="Delete"
         confirmVariant="destructive"
         loading={deleting}

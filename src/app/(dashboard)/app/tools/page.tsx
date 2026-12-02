@@ -17,6 +17,12 @@ import {
 } from "@/components/blocks/data-table";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { useToolsStore, toolsActions } from "@/lib/stores/tools-store";
+import { useAgentsStore } from "@/lib/stores/agents-store";
+import {
+  deletedMessage,
+  detachConfirmSentence,
+  removedFromAgentsSuffix,
+} from "@/lib/agents/detach-copy";
 import { TOOL_BUILDER_PREFETCH_HREF } from "@/lib/constants/builder-routes";
 import { usePdStore } from "@/lib/stores/parameter-definitions-store";
 import { useStagesStore } from "@/lib/stores/stages-store";
@@ -40,6 +46,10 @@ export default function ToolsPage() {
   const ensurePds = usePdStore((s) => s.ensureLoaded);
   const stages = useStagesStore((s) => s.data);
   const ensureStagesLoaded = useStagesStore((s) => s.ensureLoaded);
+  // The delete confirmation names the agents a tool will be removed from.
+  const agents = useAgentsStore((s) => s.data);
+  const agentsLoaded = useAgentsStore((s) => s.loaded);
+  const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
 
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -150,8 +160,10 @@ export default function ToolsPage() {
       ensureLoaded();
       ensurePds();
       ensureStagesLoaded();
+      // Best effort: the dialog has neutral copy for when this has not landed.
+      ensureAgents().catch(() => undefined);
     }
-  }, [orgId, ensureLoaded, ensurePds, ensureStagesLoaded]);
+  }, [orgId, ensureLoaded, ensurePds, ensureStagesLoaded, ensureAgents]);
 
   useEffect(() => {
     router.prefetch(TOOL_BUILDER_PREFETCH_HREF);
@@ -268,36 +280,47 @@ export default function ToolsPage() {
             rows.length === 1
               ? "Delete this tool?"
               : `Delete ${rows.length} tools?`,
-          description: (rows) =>
-            rows.length === 1 ? (
+          description: (rows) => {
+            const usedBy = detachConfirmSentence({
+              kind: "tool",
+              ids: rows.map((r) => r.tool_id),
+              agents: agentsLoaded ? agents : null,
+            });
+            return rows.length === 1 ? (
               <>
                 <span className="text-foreground font-mono">
                   {formatToolSignature(rows[0], paramDefs)}
                 </span>{" "}
-                will be permanently removed. Agents that reference it will lose
-                this tool. This cannot be undone.
+                will be permanently removed. {usedBy} This cannot be undone.
               </>
             ) : (
-              `These ${rows.length} tools will be permanently removed. Agents that reference them will lose those tools. This cannot be undone.`
-            ),
+              `These ${rows.length} tools will be permanently removed. ${usedBy} This cannot be undone.`
+            );
+          },
           confirmLabel: "Delete",
         },
-        successMessage: (rows) =>
-          `Deleted ${rows.length} ${rows.length === 1 ? "tool" : "tools"}`,
         async run(rows) {
           const results = await Promise.allSettled(
             rows.map((r) => toolsActions.delete(r.tool_id))
           );
+          // Agents the API removed the deleted tools from.
+          const detached = results.flatMap((r) =>
+            r.status === "fulfilled" ? r.value : []
+          );
           const failed = results.filter((r) => r.status === "rejected").length;
           if (failed > 0) {
             throw new Error(
-              `Deleted ${rows.length - failed} of ${rows.length} tools · ${failed} failed`
+              `Deleted ${rows.length - failed} of ${rows.length} tools · ${failed} failed${removedFromAgentsSuffix(detached)}`
             );
           }
+          return deletedMessage(
+            rows.length === 1 ? `"${rows[0].name}"` : `${rows.length} tools`,
+            detached
+          );
         },
       },
     ],
-    [paramDefs]
+    [paramDefs, agents, agentsLoaded]
   );
 
   return (

@@ -34,6 +34,15 @@ interface BuilderState {
   changedFields: () => Partial<FormState>;
   save: () => Promise<void>;
   discard: () => void;
+  /**
+   * Applies a removal that already happened on the server (a tool or MCP
+   * connection the agent used was deleted) to the draft and to its saved
+   * baseline. Patching both keeps the builder from showing "unsaved changes"
+   * for it and from sending the dead id on the next save; the user's own
+   * unsaved edits stay as they are. `patch` must return its argument
+   * unchanged when there is nothing to remove.
+   */
+  applyDetach: (patch: (f: FormState) => FormState) => void;
   reset: () => void;
 }
 
@@ -125,6 +134,15 @@ export const useAgentBuilderStore = create<BuilderState>((set, get) => ({
   discard() {
     const { original } = get();
     if (original) set({ form: { ...original }, saveError: null });
+  },
+
+  applyDetach(patch) {
+    const { form, original } = get();
+    if (!form || !original) return;
+    const nextForm = patch(form);
+    const nextOriginal = patch(original);
+    if (nextForm === form && nextOriginal === original) return;
+    set({ form: nextForm, original: nextOriginal });
   },
 
   reset() {

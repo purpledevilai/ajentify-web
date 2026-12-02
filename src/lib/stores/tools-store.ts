@@ -2,9 +2,11 @@ import { createListStore } from "./store-factory";
 import { toolsApi } from "@/lib/api/tools";
 import { useOrgStore } from "./org-store";
 import { usePdStore } from "./parameter-definitions-store";
+import { forgetDeletedTool } from "./detached-references";
 import type {
   ApiTool,
   CreateToolParams,
+  DetachedAgent,
   UpdateToolParams,
 } from "@/types/api";
 
@@ -37,8 +39,19 @@ export const toolsActions = {
     useToolsStore.getState().upsert(t);
     return t;
   },
-  async delete(tool_id: string) {
-    await toolsApi.delete(tool_id);
+  /**
+   * Deletes the tool. The API also removes it from every agent that used it;
+   * the cached agents and an open agent builder are patched to match, and the
+   * agents it was removed from are returned (empty when there were none).
+   */
+  async delete(tool_id: string): Promise<DetachedAgent[]> {
+    const res = await toolsApi.delete(tool_id);
     useToolsStore.getState().removeById(tool_id);
+    // An API that predates detach-on-delete does not send the list and has
+    // left the id on its agents; the caches keep mirroring the server then.
+    const detached = res?.detached_agents;
+    if (!detached) return [];
+    forgetDeletedTool(tool_id);
+    return detached;
   },
 };

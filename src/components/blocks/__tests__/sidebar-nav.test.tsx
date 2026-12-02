@@ -19,6 +19,12 @@ describe("SidebarNav", () => {
     );
   });
 
+  it("has no Documents entry (Filesystems covers it; the pages stay reachable by URL)", () => {
+    render(<SidebarNav />);
+    expect(screen.queryByRole("link", { name: "Documents" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Filesystems" })).toHaveAttribute("href", "/app/filesystems");
+  });
+
   it("marks Integrations active on the page and on the provider callback", () => {
     const { rerender } = render(<SidebarNav />);
     expect(screen.getByRole("link", { name: "Integrations" }).className).toContain(

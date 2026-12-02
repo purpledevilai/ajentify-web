@@ -287,24 +287,58 @@ export interface GetDataWindowsResponse {
   data_windows: ApiDataWindow[];
 }
 
+export type IntegrationAccess = "read" | "write";
+
+export type IntegrationStatus = "active" | "needs_reauth";
+
+/**
+ * The public view of an integration. Tokens and provider config never leave
+ * the API, so there is nothing secret in this shape.
+ */
 export interface ApiIntegration {
   integration_id: string;
   org_id: string;
+  /** Integration type key, e.g. "gmail" (see `GET /integration-types`). */
   type: string;
-  integration_config: Record<string, unknown>;
+  provider: string | null;
+  /** Email of the connected account. */
+  account: string | null;
+  /** Provider scopes actually granted. */
+  granted_scopes: string[];
+  /** What the granted scopes allow, derived by the API. */
+  access: IntegrationAccess[];
+  status: IntegrationStatus;
   created_at: number;
   updated_at: number;
 }
 
-export interface CreateIntegrationParams {
+export interface ApiIntegrationType {
   type: string;
-  integration_config: Record<string, unknown>;
+  provider: string;
+  label: string;
+  /** Ajentify resource the type maps to, e.g. "calendar". */
+  resource: string;
+  access_options: IntegrationAccess[];
+}
+
+export interface GetIntegrationTypesResponse {
+  types: ApiIntegrationType[];
+}
+
+export interface IntegrationAuthUrlParams {
+  type: string;
+  access: IntegrationAccess[];
   org_id?: string;
 }
 
-export interface UpdateIntegrationParams {
-  type?: string;
-  integration_config?: Record<string, unknown>;
+export interface IntegrationAuthUrlResponse {
+  auth_url: string;
+}
+
+export interface IntegrationAuthCodeParams {
+  code: string;
+  /** Opaque, signed by the API. Passed back untouched. */
+  state: string;
 }
 
 export interface GetIntegrationsResponse {

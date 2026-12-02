@@ -68,6 +68,26 @@ export function toggleAttached(
   }
 }
 
+/**
+ * Add every tool in `toolIds` that isn't attached yet — or, when they are all
+ * attached already, remove them. Tools outside `toolIds` are left alone.
+ */
+export function toggleAllAttached(
+  attachedIds: string[],
+  toolIds: string[],
+  onChangeAttached: (ids: string[]) => void
+) {
+  const allAttached = toolIds.every((id) => attachedIds.includes(id));
+  if (allAttached) {
+    onChangeAttached(attachedIds.filter((id) => !toolIds.includes(id)));
+  } else {
+    onChangeAttached([
+      ...attachedIds,
+      ...toolIds.filter((id) => !attachedIds.includes(id)),
+    ]);
+  }
+}
+
 export function useAddToolPickerData() {
   const customTools = useToolsStore((s) => s.data);
   const defaultTools = useDefaultToolsStore((s) => s.data);
@@ -330,19 +350,42 @@ export function ToolPickerList({
     );
   }
 
+  const filteredIds = filtered.map((t) => t.tool_id);
+  const addedCount = filteredIds.filter((id) =>
+    attachedIds.includes(id)
+  ).length;
+  const allAdded = addedCount === filteredIds.length;
+
   return (
-    <ul className="space-y-2">
-      {filtered.map((tool) => (
-        <ToolPickerRow
-          key={tool.tool_id}
-          tool={tool}
-          attached={attachedIds.includes(tool.tool_id)}
-          layout={layout}
-          onToggle={() =>
-            toggleAttached(attachedIds, tool.tool_id, onChangeAttached)
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-muted-foreground text-xs tabular-nums">
+          {addedCount} of {filteredIds.length} added
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            toggleAllAttached(attachedIds, filteredIds, onChangeAttached)
           }
-        />
-      ))}
-    </ul>
+        >
+          {allAdded ? "Remove all" : "Add all"}
+        </Button>
+      </div>
+      <ul className="space-y-2">
+        {filtered.map((tool) => (
+          <ToolPickerRow
+            key={tool.tool_id}
+            tool={tool}
+            attached={attachedIds.includes(tool.tool_id)}
+            layout={layout}
+            onToggle={() =>
+              toggleAttached(attachedIds, tool.tool_id, onChangeAttached)
+            }
+          />
+        ))}
+      </ul>
+    </div>
   );
 }

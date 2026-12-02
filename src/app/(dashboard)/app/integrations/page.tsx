@@ -31,6 +31,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useOrgStore } from "@/lib/stores/org-store";
+import { useAgentsStore } from "@/lib/stores/agents-store";
+import { integrationDeleteSentence } from "@/lib/agents/detach-copy";
 import {
   useIntegrationsStore,
   useIntegrationTypesStore,
@@ -59,6 +61,10 @@ function Integrations() {
   const types = useIntegrationTypesStore((s) => s.data);
   const typesLoaded = useIntegrationTypesStore((s) => s.loaded);
   const ensureTypesLoaded = useIntegrationTypesStore((s) => s.ensureLoaded);
+  // Only read for the delete dialog: which agents' prompts mention the id.
+  const agents = useAgentsStore((s) => s.data);
+  const agentsLoaded = useAgentsStore((s) => s.loaded);
+  const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [reconnectTarget, setReconnectTarget] = useState<ApiIntegration | null>(null);
@@ -74,6 +80,11 @@ function Integrations() {
     // A failed load is kept in the store's `error`, shown below the header.
     if (orgId) ensureLoaded().catch(() => undefined);
   }, [orgId, ensureLoaded]);
+
+  useEffect(() => {
+    // Without it the delete dialog stays neutral about which agents are affected.
+    if (orgId) ensureAgents().catch(() => undefined);
+  }, [orgId, ensureAgents]);
 
   useEffect(() => {
     // Labels fall back to the type key until this lands; the dialog shows
@@ -421,9 +432,13 @@ function Integrations() {
               <span className="text-foreground font-medium">
                 {nameOf(pendingDelete, labelOf(pendingDelete))}
               </span>{" "}
-              will be removed, and agents using this integration (
-              <code className="font-mono text-xs">{pendingDelete.integration_id}</code>
-              ) will stop working. This only removes it from Ajentify — to
+              (<code className="font-mono text-xs">{pendingDelete.integration_id}</code>)
+              will be removed.{" "}
+              {integrationDeleteSentence({
+                integrationId: pendingDelete.integration_id,
+                agents: agentsLoaded ? agents : null,
+              })}{" "}
+              This only removes it from Ajentify — to
               withdraw the access itself, remove Ajentify in your{" "}
               {pendingDelete.provider ? `${providerLabel(pendingDelete.provider)} ` : ""}
               account&apos;s settings.

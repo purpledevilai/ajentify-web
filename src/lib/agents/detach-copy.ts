@@ -1,8 +1,10 @@
 import type { DetachedAgent } from "@/types/api";
 import {
+  agentMentionsIntegration,
   agentUsesMcpConnection,
   agentUsesTool,
   type McpConnectionRefs,
+  type PromptRef,
   type ToolRefs,
 } from "./references";
 
@@ -66,6 +68,36 @@ export function detachConfirmSentence({
   return `${removed} ${possessive} tools will no longer be available to ${
     users.length === 1 ? "that agent" : "those agents"
   }.`;
+}
+
+/**
+ * The "which agents rely on this" sentence of the integration delete
+ * confirmation. Nothing is detached for an integration — the id lives in the
+ * agents' prompts, which are the user's text — so this only names the agents
+ * whose prompt mentions it. `agents` is `null` while the list has not loaded.
+ */
+export function integrationDeleteSentence({
+  integrationId,
+  agents,
+}: {
+  integrationId: string;
+  agents: ({ agent_name: string } & PromptRef)[] | null;
+}): string {
+  if (agents === null) {
+    return "Agents whose prompt uses this integration will no longer be able to use it.";
+  }
+  const users = agents.filter((a) => agentMentionsIntegration(a, integrationId));
+  if (users.length === 0) return "No agent's prompt mentions it.";
+
+  const names = users
+    .slice(0, MAX_NAMES)
+    .map((a) => a.agent_name.trim() || "Untitled agent")
+    .join(", ");
+  const rest = users.length - MAX_NAMES;
+  const list = rest > 0 ? `${names} and ${rest} more` : names;
+  return users.length === 1
+    ? `1 agent's prompt mentions it and will no longer be able to use it: ${list}. Its prompt is not changed.`
+    : `${users.length} agents' prompts mention it and will no longer be able to use it: ${list}. Their prompts are not changed.`;
 }
 
 /**

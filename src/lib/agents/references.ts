@@ -75,3 +75,26 @@ export function withoutMcpConnection<T extends McpConnectionRefs>(
     ),
   };
 }
+
+/**
+ * Integrations are not attached to agents: an agent uses one because its id is
+ * written in the prompt and passed to the integration tools. "Mentions" is
+ * therefore the only link there is.
+ */
+export interface PromptRef {
+  prompt?: string | null;
+}
+
+export function agentMentionsIntegration(
+  agent: PromptRef,
+  integrationId: string
+): boolean {
+  return !!integrationId && (agent.prompt ?? "").includes(integrationId);
+}
+
+export function agentsMentioningIntegration<T extends PromptRef>(
+  agents: T[],
+  integrationId: string
+): T[] {
+  return agents.filter((a) => agentMentionsIntegration(a, integrationId));
+}

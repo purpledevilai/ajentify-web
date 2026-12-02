@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   deletedMessage,
   detachConfirmSentence,
+  integrationDeleteSentence,
   removedFromAgentsSuffix,
 } from "../detach-copy";
 
@@ -175,5 +176,42 @@ describe("deletedMessage", () => {
 
   it("counts an agent once across several deleted resources", () => {
     expect(deletedMessage("3 tools", [a, b, a])).toBe("Deleted 3 tools · removed from 2 agents");
+  });
+});
+
+describe("integrationDeleteSentence", () => {
+  const agents = [
+    { agent_name: "Inbox helper", prompt: "Use integration int_1 for mail." },
+    { agent_name: "Scheduler", prompt: "calendar: int_2" },
+    { agent_name: "", prompt: "int_1 again" },
+    { agent_name: "No prompt", prompt: null },
+  ];
+
+  it("names the agents whose prompt mentions the id and says prompts are untouched", () => {
+    expect(integrationDeleteSentence({ integrationId: "int_1", agents })).toBe(
+      "2 agents' prompts mention it and will no longer be able to use it: Inbox helper, Untitled agent. Their prompts are not changed."
+    );
+    expect(integrationDeleteSentence({ integrationId: "int_2", agents })).toBe(
+      "1 agent's prompt mentions it and will no longer be able to use it: Scheduler. Its prompt is not changed."
+    );
+  });
+
+  it("says so when no prompt mentions it", () => {
+    expect(integrationDeleteSentence({ integrationId: "int_9", agents })).toBe(
+      "No agent's prompt mentions it."
+    );
+  });
+
+  it("stays neutral while the agents list is unknown", () => {
+    expect(integrationDeleteSentence({ integrationId: "int_1", agents: null })).toBe(
+      "Agents whose prompt uses this integration will no longer be able to use it."
+    );
+  });
+
+  it("collapses a long list after five names", () => {
+    const many = Array.from({ length: 7 }, (_, i) => ({ agent_name: `A${i + 1}`, prompt: "int_1" }));
+    expect(integrationDeleteSentence({ integrationId: "int_1", agents: many })).toContain(
+      ": A1, A2, A3, A4, A5 and 2 more."
+    );
   });
 });

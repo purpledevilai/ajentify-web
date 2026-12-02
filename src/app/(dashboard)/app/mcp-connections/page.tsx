@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plug, Plus, Trash2, Lock, LockOpen } from "lucide-react";
+import { CheckSquare, Plug, Plus, Trash2, Lock, LockOpen } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/primitives/button";
 import { PageHeader } from "@/components/blocks/page-header";
@@ -181,13 +181,23 @@ export default function McpConnectionsPage() {
         title="MCP Connections"
         subtitle="Connect to MCP servers and expose a chosen subset of their tools to agents."
         actions={
-          <Button
-            variant="gradient"
-            onClick={() => router.push("/app/mcp-connections/new")}
-          >
-            <Plus className="size-4" />
-            New connection
-          </Button>
+          <>
+            <Button
+              variant={bulkMode ? "solid" : "outline"}
+              onClick={() => setBulkMode((v) => !v)}
+              disabled={data.length === 0}
+            >
+              <CheckSquare className="size-4" />
+              {bulkMode ? "Exit bulk select" : "Bulk select"}
+            </Button>
+            <Button
+              variant="gradient"
+              onClick={() => router.push("/app/mcp-connections/new")}
+            >
+              <Plus className="size-4" />
+              New connection
+            </Button>
+          </>
         }
       />
       {error && <p className="text-destructive text-sm">{error}</p>}

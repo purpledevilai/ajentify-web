@@ -70,7 +70,6 @@ function agent(agent_id: string, agent_name: string, mcp_connections: string[]):
     prompt: "",
     org_id: "o1",
     is_public: false,
-    is_default_agent: false,
     tools: [],
     mcp_connections,
     initialize_tool_id: null,

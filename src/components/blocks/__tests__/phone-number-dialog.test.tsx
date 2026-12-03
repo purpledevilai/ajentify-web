@@ -29,7 +29,6 @@ function agent(over: Partial<ApiAgent> = {}): ApiAgent {
     prompt: "",
     org_id: "o1",
     is_public: false,
-    is_default_agent: false,
     model_id: "gpt-realtime",
     created_at: 1,
     updated_at: 1,

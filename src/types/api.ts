@@ -159,7 +159,6 @@ export interface ApiAgent {
   prompt: string;
   org_id: string;
   is_public: boolean;
-  is_default_agent: boolean;
   agent_speaks_first?: boolean;
   tools?: string[];
   mcp_connections?: string[];

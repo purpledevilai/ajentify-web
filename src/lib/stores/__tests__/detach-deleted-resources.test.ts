@@ -68,7 +68,6 @@ function agent(agent_id: string, over: Partial<ApiAgent> = {}): ApiAgent {
     prompt: "",
     org_id: "o1",
     is_public: false,
-    is_default_agent: false,
     tools: [],
     mcp_connections: [],
     initialize_tool_id: null,

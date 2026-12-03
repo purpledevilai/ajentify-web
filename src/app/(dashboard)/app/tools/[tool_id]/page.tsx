@@ -20,6 +20,11 @@ import { JsonSchemaEditor } from "@/components/blocks/json-schema-editor";
 import { editsParamNames } from "@/lib/constants/edits-schema";
 import { useToolBuilderStore } from "@/lib/stores/tool-builder-store";
 import { useToolsStore, toolsActions } from "@/lib/stores/tools-store";
+import { useAgentsStore } from "@/lib/stores/agents-store";
+import {
+  deletedMessage,
+  detachConfirmSentence,
+} from "@/lib/agents/detach-copy";
 import {
   isValidIdentifier,
   sanitizeIdentifier,
@@ -74,15 +79,25 @@ export default function ToolBuilderPage() {
   const isDirty = useToolBuilderStore((s) => s.isDirty);
 
   const ensureTools = useToolsStore((s) => s.ensureLoaded);
+  // The delete confirmation names the agents this tool will be removed from.
+  const agents = useAgentsStore((s) => s.data);
+  const agentsLoaded = useAgentsStore((s) => s.loaded);
+  const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
 
   const nameRef = useRef<HTMLInputElement>(null);
   const didAutoFocus = useRef(false);
   const [deleting, setDeleting] = useState(false);
+  // The dialog's "which agents" sentence as it read when Delete was pressed:
+  // the delete takes the tool off the cached agents, which would otherwise
+  // rewrite the still-open dialog to "No agents use it."
+  const [usedByAtDelete, setUsedByAtDelete] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   useEffect(() => {
     ensureTools();
-  }, [ensureTools]);
+    // Best effort: the dialog has neutral copy for when this has not landed.
+    ensureAgents().catch(() => undefined);
+  }, [ensureTools, ensureAgents]);
 
   useEffect(() => {
     if (tool_id) init(tool_id);
@@ -240,14 +255,27 @@ export default function ToolBuilderPage() {
   }
 
   const dirty = isDirty();
+  const usedBy = detachConfirmSentence({
+    kind: "tool",
+    ids: [tool_id],
+    agents: agentsLoaded ? agents : null,
+  });
 
   async function onDelete() {
     setDeleting(true);
+    setUsedByAtDelete(usedBy);
+    // The saved name, not an unsaved rename in the draft.
+    const name =
+      useToolsStore.getState().data.find((t) => t.tool_id === tool_id)?.name ??
+      form?.name ??
+      "tool";
     try {
-      await toolsActions.delete(tool_id);
+      const detached = await toolsActions.delete(tool_id);
+      toast.success(deletedMessage(`"${name}"`, detached));
       router.replace("/app/tools");
     } catch {
       setDeleting(false);
+      setUsedByAtDelete(null);
     }
   }
 
@@ -376,7 +404,7 @@ export default function ToolBuilderPage() {
         open={deleteConfirmOpen}
         onOpenChange={setDeleteConfirmOpen}
         title="Delete this tool?"
-        description="This will permanently remove this tool. This cannot be undone."
+        description={`This will permanently remove this tool. ${usedByAtDelete ?? usedBy} This cannot be undone.`}
         confirmLabel="Delete"
         loadingLabel="Deleting"
         loading={deleting}

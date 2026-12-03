@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
-import type { ApiIntegration, ApiIntegrationType } from "@/types/api";
+import type { ApiAgent, ApiIntegration, ApiIntegrationType } from "@/types/api";
 
 // --- next/navigation -------------------------------------------------------
 const replace = vi.fn();
@@ -47,7 +47,26 @@ vi.mock("@/lib/api/integrations", () => ({
   },
 }));
 
+const listAgents = vi.fn();
+vi.mock("@/lib/api/agents", () => ({
+  agentsApi: { list: (...a: unknown[]) => listAgents(...a) },
+}));
+// The agents store loads the tools and models stores first.
+vi.mock("@/lib/api/tools", () => ({
+  toolsApi: { list: async () => ({ tools: [] }) },
+}));
+vi.mock("@/lib/api/parameter-definitions", () => ({
+  pdApi: { list: async () => ({ parameter_definitions: [] }) },
+}));
+vi.mock("@/lib/api/models", () => ({
+  modelsApi: { list: async () => ({ models: [] }) },
+}));
+
 import IntegrationsPage from "../page";
+import { useAgentsStore } from "@/lib/stores/agents-store";
+import { useToolsStore } from "@/lib/stores/tools-store";
+import { usePdStore } from "@/lib/stores/parameter-definitions-store";
+import { useModelsStore } from "@/lib/stores/models-store";
 import {
   useIntegrationsStore,
   useIntegrationTypesStore,
@@ -89,6 +108,29 @@ const OUTLOOK = integration({
   status: "needs_reauth",
 });
 
+function agent(agent_id: string, agent_name: string, prompt: string): ApiAgent {
+  return {
+    agent_id,
+    agent_name,
+    agent_description: "",
+    prompt,
+    org_id: "o1",
+    is_public: false,
+    tools: [],
+    mcp_connections: [],
+    initialize_tool_id: null,
+    created_at: 1,
+    updated_at: 1,
+  };
+}
+
+// Integrations are only linked to agents through the id written in the prompt.
+const AGENTS = [
+  agent("a1", "Inbox helper", "Read mail with the Gmail integration int_gmail_1."),
+  agent("a2", "Scheduler", "Use int_gmail_1 to find invites."),
+  agent("a3", "Greeter", "Say hello."),
+];
+
 const assign = vi.fn();
 let originalLocation: Location;
 
@@ -115,6 +157,11 @@ beforeEach(() => {
     m.mockReset();
   }
   listTypes.mockResolvedValue({ types: TYPES });
+  listAgents.mockReset();
+  listAgents.mockResolvedValue({ agents: AGENTS });
+  for (const store of [useAgentsStore, useToolsStore, usePdStore, useModelsStore]) {
+    store.getState().reset();
+  }
   search = "";
   getPageData = null;
   doPageAction = null;
@@ -351,8 +398,9 @@ describe("/app/integrations page", () => {
     expect(screen.queryByRole("menuitem", { name: "Reconnect" })).not.toBeInTheDocument();
   });
 
-  it("delete: confirms with the consequences, calls the API and removes the row", async () => {
+  it("delete: names the agents whose prompt mentions it, calls the API and removes the row", async () => {
     await renderPage();
+    await waitFor(() => expect(useAgentsStore.getState().loaded).toBe(true));
     fireEvent.click(
       screen.getByRole("button", { name: "Actions for Gmail · jane@example.com" })
     );
@@ -360,7 +408,9 @@ describe("/app/integrations page", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Delete this integration?")).toBeInTheDocument();
-    expect(dialog).toHaveTextContent(/agents using this integration \(int_gmail_1\) will stop working/i);
+    expect(dialog).toHaveTextContent(
+      "Gmail · jane@example.com (int_gmail_1) will be removed. 2 agents' prompts mention it and will no longer be able to use it: Inbox helper, Scheduler. Their prompts are not changed."
+    );
     expect(dialog).toHaveTextContent(/This only removes it from Ajentify/);
     expect(remove).not.toHaveBeenCalled();
 
@@ -374,6 +424,32 @@ describe("/app/integrations page", () => {
     expect(useIntegrationsStore.getState().data.map((i) => i.integration_id)).toEqual([
       "int_outlook_1",
     ]);
+  });
+
+  it("delete: says when no agent's prompt mentions the integration", async () => {
+    await renderPage();
+    await waitFor(() => expect(useAgentsStore.getState().loaded).toBe(true));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Actions for Outlook · sam@contoso.com" })
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("(int_outlook_1) will be removed. No agent's prompt mentions it.");
+  });
+
+  it("delete: stays neutral when the agents list could not be loaded", async () => {
+    listAgents.mockRejectedValue(new Error("offline"));
+    await renderPage();
+    await waitFor(() => expect(listAgents).toHaveBeenCalled());
+    fireEvent.click(
+      screen.getByRole("button", { name: "Actions for Gmail · jane@example.com" })
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "Agents whose prompt uses this integration will no longer be able to use it."
+    );
+    expect(dialog).not.toHaveTextContent("No agent's prompt mentions it");
   });
 
   it("delete: cancelling leaves everything alone", async () => {

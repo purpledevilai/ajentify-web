@@ -2,6 +2,7 @@ import { api } from "./client";
 import type {
   ApiTool,
   CreateToolParams,
+  DeleteWithDetachResponse,
   GetDefaultToolsResponse,
   GetToolsResponse,
   UpdateToolParams,
@@ -14,6 +15,7 @@ export const toolsApi = {
   create: (body: CreateToolParams) => api.post<ApiTool>("/tool", body),
   update: (tool_id: string, body: UpdateToolParams) =>
     api.post<ApiTool>(`/tool/${tool_id}`, body),
-  delete: (tool_id: string) => api.delete<void>(`/tool/${tool_id}`),
+  delete: (tool_id: string) =>
+    api.delete<DeleteWithDetachResponse>(`/tool/${tool_id}`),
   listDefault: () => api.get<GetDefaultToolsResponse>("/default-tools"),
 };

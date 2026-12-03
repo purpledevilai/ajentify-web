@@ -159,7 +159,6 @@ export interface ApiAgent {
   prompt: string;
   org_id: string;
   is_public: boolean;
-  is_default_agent: boolean;
   agent_speaks_first?: boolean;
   tools?: string[];
   mcp_connections?: string[];
@@ -193,6 +192,22 @@ export interface CreateAgentParams {
 }
 
 export type UpdateAgentParams = Partial<Omit<CreateAgentParams, "org_id">>;
+
+/** An agent that a deleted tool / MCP connection was removed from. */
+export interface DetachedAgent {
+  agent_id: string;
+  agent_name: string;
+}
+
+/**
+ * Body of `DELETE /tool/{tool_id}` and `DELETE /mcp-connection/{id}`: the API
+ * removes the resource from every agent that used it and names those agents.
+ * `detached_agents` is absent on an API that predates that behaviour.
+ */
+export interface DeleteWithDetachResponse {
+  success: boolean;
+  detached_agents?: DetachedAgent[];
+}
 
 /**
  * Built-in tool shipped by the platform. Distinct from `ApiTool`: default

@@ -69,8 +69,10 @@ export interface BulkAction<T> {
   variant?: "default" | "destructive";
   /** Runs the action for every selected row. Implementations are expected to
    *  parallelise internally (e.g. via `Promise.allSettled`). Throw to signal
-   *  full or partial failure. */
-  run: (rows: T[]) => Promise<void>;
+   *  full or partial failure. Resolve with a string to use it as the success
+   *  toast — for outcomes only the run itself knows (it wins over
+   *  `successMessage`). */
+  run: (rows: T[]) => Promise<void | string>;
   confirm?: {
     title: (rows: T[]) => string;
     description: (rows: T[]) => React.ReactNode;
@@ -370,15 +372,24 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const [pendingAction, setPendingAction] =
     React.useState<BulkAction<T> | null>(null);
   const [running, setRunning] = React.useState(false);
+  // The rows an action is running on. `selectedRows` shrinks as a delete
+  // removes them from `data`; the confirm dialog keeps describing these.
+  const [runningRows, setRunningRows] = React.useState<T[] | null>(null);
+  const confirmRows = runningRows ?? selectedRows;
 
   async function runAction(action: BulkAction<T>) {
     const rows = selectedRows;
     if (rows.length === 0) return;
     setRunning(true);
+    setRunningRows(rows);
     try {
-      await action.run(rows);
+      const result = await action.run(rows);
       const fallback = `${action.label} · ${rows.length} ${pluralWord(rows.length, resourceLabel)}`;
-      toast.success(action.successMessage?.(rows) ?? fallback);
+      toast.success(
+        typeof result === "string"
+          ? result
+          : (action.successMessage?.(rows) ?? fallback)
+      );
       setSelected(new Set());
       onBulkSelectModeChange?.(false);
     } catch (e) {
@@ -386,6 +397,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
       toast.error(msg);
     } finally {
       setRunning(false);
+      setRunningRows(null);
       setPendingAction(null);
     }
   }
@@ -723,10 +735,10 @@ export function DataTable<T>(props: DataTableProps<T>) {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>
-                {pendingAction.confirm!.title(selectedRows)}
+                {pendingAction.confirm!.title(confirmRows)}
               </DialogTitle>
               <DialogDescription>
-                {pendingAction.confirm!.description(selectedRows)}
+                {pendingAction.confirm!.description(confirmRows)}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>

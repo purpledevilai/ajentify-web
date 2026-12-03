@@ -1,9 +1,11 @@
 import { createListStore } from "./store-factory";
 import { mcpConnectionsApi } from "@/lib/api/mcp-connections";
 import { useOrgStore } from "./org-store";
+import { forgetDeletedMcpConnection } from "./detached-references";
 import type {
   ApiMcpConnection,
   CreateMcpConnectionParams,
+  DetachedAgent,
   UpdateMcpConnectionParams,
 } from "@/types/api";
 
@@ -34,8 +36,20 @@ export const mcpConnectionsActions = {
     useMcpConnectionsStore.getState().upsert(c);
     return c;
   },
-  async delete(mcp_connection_id: string) {
-    await mcpConnectionsApi.delete(mcp_connection_id);
+  /**
+   * Deletes the connection. The API also removes it from every agent that
+   * used it; the cached agents and an open agent builder are patched to
+   * match, and the agents it was removed from are returned (empty when there
+   * were none).
+   */
+  async delete(mcp_connection_id: string): Promise<DetachedAgent[]> {
+    const res = await mcpConnectionsApi.delete(mcp_connection_id);
     useMcpConnectionsStore.getState().removeById(mcp_connection_id);
+    // An API that predates detach-on-delete does not send the list and has
+    // left the id on its agents; the caches keep mirroring the server then.
+    const detached = res?.detached_agents;
+    if (!detached) return [];
+    forgetDeletedMcpConnection(mcp_connection_id);
+    return detached;
   },
 };

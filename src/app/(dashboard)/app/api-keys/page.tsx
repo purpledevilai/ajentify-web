@@ -40,6 +40,8 @@ export default function ApiKeysPage() {
   const [createError, setCreateError] = useState<string | null>(null);
   // Holds the freshly generated key whose raw token must be shown once.
   const [newKey, setNewKey] = useState<ApiAPIKey | null>(null);
+  // Aj asks, the user decides: `create_new` only opens this confirmation.
+  const [confirmCreateOpen, setConfirmCreateOpen] = useState(false);
 
   const [revokeTarget, setRevokeTarget] = useState<ApiAPIKeySummary | null>(
     null
@@ -96,7 +98,7 @@ export default function ApiKeysPage() {
           created_at: k.created_at,
         })),
         note:
-          "Use list_api_keys for the full set of fields. Revoking is a user action. create_new mints a new key and opens a one-time dialog showing the raw token — the user must close the dialog after copying.",
+          "Use list_api_keys for the full set of fields. Creating and revoking a key are confirmed by the user: create_new only opens a confirmation dialog. After the user confirms, the raw token is shown to them once; you never see it.",
       },
       actions: {
         set_search: {
@@ -109,7 +111,7 @@ export default function ApiKeysPage() {
         },
         create_new: {
           description:
-            "Click the '+ New API key' button: mints a fresh org API key and opens the one-time token dialog. The token is shown to the user only once.",
+            "Ask the user to create a new org API key: opens a confirmation dialog. No key exists until the user clicks Create key; the token is then shown once, to the user only.",
           argsSchema: { type: "object", properties: {}, additionalProperties: false },
         },
       },
@@ -130,16 +132,17 @@ export default function ApiKeysPage() {
         return { ok: true, sort: parsed };
       }
       if (key === "create_new") {
-        const minted = await onCreate();
+        setCreateError(null);
+        setConfirmCreateOpen(true);
         return {
           ok: true,
-          api_key_id: minted?.api_key_id,
-          note: "The raw token is shown in a one-time dialog to the user.",
+          status: "awaiting_user_confirmation",
+          note: "A confirmation dialog is open. No key has been created; the user must click Create key.",
         };
       }
       return { ok: false, error: `unknown action: ${key}` };
     },
-    [onCreate, SetSearchArgs, SetSortArgs],
+    [SetSearchArgs, SetSortArgs],
   );
 
   async function onConfirmRevoke() {
@@ -330,6 +333,26 @@ export default function ApiKeysPage() {
         loadingLabel="Revoking"
         loading={revoking}
         onConfirm={onConfirmRevoke}
+      />
+
+      <ConfirmDialog
+        open={confirmCreateOpen}
+        onOpenChange={setConfirmCreateOpen}
+        title="Create a new API key?"
+        description="Aj asked to create an organization API key. The token is shown once, right after you confirm."
+        confirmLabel="Create key"
+        confirmVariant="solid"
+        loading={creating}
+        loadingLabel="Creating…"
+        onConfirm={async () => {
+          try {
+            await onCreate();
+          } catch {
+            // `onCreate` has put the message in `createError`, shown on the page.
+          } finally {
+            setConfirmCreateOpen(false);
+          }
+        }}
       />
 
       <NewKeyDialog

@@ -106,12 +106,26 @@ describe("Aj manifest", () => {
     ]);
   });
 
-  it("does not mention integrations that do not exist or tools being retired", () => {
+  it("does not mention integrations that do not exist or built-in tools that were removed", () => {
     const text = JSON.stringify(manifest);
     expect(text).not.toMatch(/jira/i);
-    for (const banned of ["pass_event", "read_memory", "open_memory_window"]) {
+    for (const banned of [
+      "pass_event",
+      "append_memory",
+      "read_memory",
+      "write_memory",
+      "delete_memory",
+      "view_memory_shape",
+      "open_memory_window",
+      // The mark list_default_tools put on those categories before they went.
+      "retiring",
+    ]) {
       expect(text).not.toContain(banned);
     }
+  });
+
+  it("describes JSON documents as records, not as agent memory", () => {
+    expect(manifest.tools.list_json_documents.description).not.toMatch(/memory/i);
   });
 });
 

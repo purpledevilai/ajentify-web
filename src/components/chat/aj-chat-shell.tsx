@@ -248,17 +248,6 @@ export async function listSchedules(args: ListSchedulesArgs | undefined): Promis
 
 // --- list_default_tools --------------------------------------------------------
 
-/**
- * Categories the platform is retiring. Aj is told so in place of the picker's
- * "attach this when…" copy, which would read as a recommendation. Harmless
- * once the API stops returning them: categories come from the data.
- */
-const RETIRING_CATEGORY_NOTES: Record<string, string> = {
-  Events: "Being removed from the platform. Do not recommend it or attach it to agents.",
-  Memory:
-    "Being removed from the platform. Do not recommend it or attach it to agents. When an agent needs memory, use a filesystem (the Filesystem category).",
-};
-
 const TOOL_SUMMARY_MAX_CHARS = 200;
 
 /** The leading whole sentences of a description that fit in `max` characters. */
@@ -330,12 +319,10 @@ export function buildDefaultToolsResult(tools: ApiDefaultTool[], args: ListDefau
       .filter((category) => selected.some((t) => t.category === category))
       .map((category) => {
         const copy = categoryCopy(category);
-        const retiring = RETIRING_CATEGORY_NOTES[category];
         return {
           category,
           ...(copy?.title ? { title: copy.title } : {}),
-          description: retiring ?? copy?.description ?? null,
-          ...(retiring ? { retiring: true } : {}),
+          description: copy?.description ?? null,
           tool_count: tools.filter((t) => t.category === category).length,
           tools: selected
             .filter((t) => t.category === category)

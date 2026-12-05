@@ -1,14 +1,16 @@
 /**
  * Display order and UI copy for built-in tool categories. Keys match the
  * category names returned by `/default-tools` (see `ToolRegistry.py`).
+ *
+ * A category the API returns that is not listed here gets no tab in the
+ * add-tool picker (its tools are left out), and Aj's `list_default_tools`
+ * lists it last with no description.
  */
 export const DEFAULT_TOOL_CATEGORY_ORDER = [
-  "Events",
   "Utility",
   "Agents",
   "Agent Management",
   "Communication",
-  "Memory",
   "Filesystem",
   "Web Search",
   "Data Window",
@@ -43,10 +45,6 @@ export const TOOL_CATEGORY_COPY: Record<
     description:
       "Custom tools you have built for your organization. Attach the ones whose parameters and behavior fit this agent's job — the model will see each tool's name and description when deciding what to call. Create or edit tools from the Tools page if you do not see what you need.",
   },
-  Events: {
-    description:
-      "Emit structured events from conversations — useful for webhooks, CRM updates, or handoff flows when the model decides something important happened. Attach pass_event when you want the agent to signal milestones (for example, a lead qualified or a booking confirmed) without encoding integration logic in the system prompt.",
-  },
   Utility: {
     description:
       "General helpers for grounding and reasoning. get_time gives the model an accurate clock, optionally in a specific timezone, for scheduling and time-aware answers. think provides a scratch-pad step for longer reasoning chains before the agent replies or calls other tools.",
@@ -65,10 +63,6 @@ export const TOOL_CATEGORY_COPY: Record<
     title: "Communication",
     description:
       "Reach people outside the chat — email from the agent's own address. send_ajentify_email sends a markdown-authored message from agent@ajentify.com with the agent's name as the sender, and can include reply links that post a message straight back into this conversation when clicked.",
-  },
-  Memory: {
-    description:
-      "Read and write JSON documents that persist across turns in a conversation — a structured notepad for user profiles, task lists, or session state. Open or create a document with open_memory_window, inspect its shape with view_memory_shape, then use read_memory, append_memory, write_memory, and delete_memory to work with fields. Best for agents that need durable state beyond a single message.",
   },
   Filesystem: {
     description:

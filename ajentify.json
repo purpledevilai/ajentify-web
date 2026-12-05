@@ -19,7 +19,7 @@
     },
     "list_default_tools": {
       "name": "list_default_tools",
-      "description": "The platform's built-in tools, grouped by category. Each category carries a description of what it is for and when to attach it, which is what to read when choosing building blocks for an agent. Called without arguments it returns every category with its tools as {tool_id, name, description}, where the description is shortened to a sentence or two. Pass `category` (for example 'Gmail') or `tool_id` (for example 'send_ajentify_email') to get the full descriptions and the parameter schemas for just that part. A tool's tool_id is what goes in an agent's tool list. A category marked `retiring` is being removed from the platform and should not be recommended.",
+      "description": "The platform's built-in tools, grouped by category. Each category carries a description of what it is for and when to attach it, which is what to read when choosing building blocks for an agent. Called without arguments it returns every category with its tools as {tool_id, name, description}, where the description is shortened to a sentence or two. Pass `category` (for example 'Gmail') or `tool_id` (for example 'send_ajentify_email') to get the full descriptions and the parameter schemas for just that part. A tool's tool_id is what goes in an agent's tool list.",
       "input_schema": {
         "type": "object",
         "properties": {

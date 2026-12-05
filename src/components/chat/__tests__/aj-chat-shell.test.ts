@@ -441,7 +441,9 @@ describe("list_default_tools", () => {
     };
   }
 
-  // Deliberately out of display order, as an API could return them.
+  // Deliberately out of display order, as an API could return them. "Events"
+  // and "Memory" are the two categories the web app no longer has copy for;
+  // an API that has not dropped them yet still returns their tools.
   const TOOLS: ApiDefaultTool[] = [
     tool({ tool_id: "get_page_data", category: "Web Chat", is_client_side_tool: true }),
     tool({ tool_id: "list_emails", category: "Gmail" }),
@@ -462,14 +464,15 @@ describe("list_default_tools", () => {
     if ("error" in result) throw new Error(result.error);
     expect(result.detail).toBe("summary");
     expect(result.categories.map((c) => c.category)).toEqual([
-      "Events",
       "Utility",
       "Communication",
-      "Memory",
       "Filesystem",
       "Gmail",
       "Web Chat",
+      // Not in the picker's list: after the known ones, in the API's order.
       "Brand New",
+      "Events",
+      "Memory",
     ]);
 
     const filesystem = result.categories.find((c) => c.category === "Filesystem")!;
@@ -574,26 +577,46 @@ describe("list_default_tools", () => {
     }
   });
 
-  it("marks retiring categories instead of passing on copy that recommends them", async () => {
+  it("lists a removed category an older API still returns like any unknown one: no copy, no mark", async () => {
     listDefaultTools.mockResolvedValue({ tools: TOOLS });
 
     const result = await handlers.list_default_tools({}, ctx("list_default_tools"));
 
     if ("error" in result) throw new Error(result.error);
-    for (const name of ["Events", "Memory"] as const) {
-      const category = result.categories.find((c) => c.category === name)!;
-      expect(category.retiring).toBe(true);
-      expect(category.description).toMatch(/^Being removed from the platform\./);
-      expect(category.description).not.toBe(TOOL_CATEGORY_COPY[name].description);
-    }
-    expect(result.categories.find((c) => c.category === "Memory")!.description).toMatch(/filesystem/);
-    expect(result.categories.find((c) => c.category === "Filesystem")).not.toHaveProperty("retiring");
+    expect(result.categories.find((c) => c.category === "Events")).toEqual({
+      category: "Events",
+      description: null,
+      tool_count: 1,
+      tools: [{ tool_id: "pass_event", name: "pass_event", description: "" }],
+    });
+    expect(result.categories.find((c) => c.category === "Memory")).toEqual({
+      category: "Memory",
+      description: null,
+      tool_count: 1,
+      tools: [{ tool_id: "read_memory", name: "read_memory", description: "Does read_memory." }],
+    });
+    expect(JSON.stringify(result)).not.toMatch(/retiring|Being removed/);
+
+    // It can still be opened by name, as any category the API returns can.
+    const full = await handlers.list_default_tools({ category: "Memory" }, ctx("list_default_tools"));
+    if ("error" in full) throw new Error(full.error);
+    expect(full.categories.map((c) => c.category)).toEqual(["Memory"]);
+    expect(full.categories[0].description).toBeNull();
   });
 
   it("lists only the categories the API returns", () => {
-    const result = buildDefaultToolsResult(TOOLS.filter((t) => t.category !== "Memory"));
+    const result = buildDefaultToolsResult(
+      TOOLS.filter((t) => t.category !== "Memory" && t.category !== "Events")
+    );
     if ("error" in result) throw new Error(result.error);
-    expect(result.categories.map((c) => c.category)).not.toContain("Memory");
+    expect(result.categories.map((c) => c.category)).toEqual([
+      "Utility",
+      "Communication",
+      "Filesystem",
+      "Gmail",
+      "Web Chat",
+      "Brand New",
+    ]);
   });
 });
 

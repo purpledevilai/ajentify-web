@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
-import type { ApiAgent } from "@/types/api";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ApiAgent, ApiDefaultTool } from "@/types/api";
 
 // --- next/navigation -------------------------------------------------------
 const router = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() };
@@ -68,10 +68,11 @@ vi.mock("@/lib/api/agents", () => ({
     update: (...a: unknown[]) => updateAgent(...a),
   },
 }));
+const listDefaultTools = vi.fn();
 vi.mock("@/lib/api/tools", () => ({
   toolsApi: {
     list: async () => ({ tools: [] }),
-    listDefault: async () => ({ tools: [] }),
+    listDefault: (...a: unknown[]) => listDefaultTools(...a),
   },
 }));
 vi.mock("@/lib/api/parameter-definitions", () => ({
@@ -91,6 +92,7 @@ import { EDITS_SCHEMA } from "@ajentify/chat";
 import AgentBuilderPage from "../page";
 import { useAgentBuilderStore } from "@/lib/stores/agent-builder-store";
 import { useAgentsStore } from "@/lib/stores/agents-store";
+import { useDefaultToolsStore } from "@/lib/stores/default-tools-store";
 import { useOrgStore } from "@/lib/stores/org-store";
 
 const PROMPT = [
@@ -146,10 +148,87 @@ beforeEach(() => {
   page.doAction = null;
   listAgents.mockReset();
   updateAgent.mockReset();
+  listDefaultTools.mockReset();
   useAgentsStore.getState().reset();
+  useDefaultToolsStore.getState().reset();
   useAgentBuilderStore.getState().reset();
   useOrgStore.setState({ activeOrgId: "o1" });
   listAgents.mockResolvedValue({ agents: [SUPPORT] });
+  listDefaultTools.mockResolvedValue({ tools: [] });
+});
+
+describe("/app/agents/[id] — an attached tool id the dashboard cannot resolve", () => {
+  const builtIn = (tool_id: string, category: string): ApiDefaultTool => ({
+    tool_id,
+    name: tool_id,
+    description: `Does ${tool_id}.`,
+    parameters: { type: "object", properties: {} },
+    category,
+  });
+  // An agent saved while the Events and Memory built-in tools still existed.
+  const WITH_REMOVED_TOOLS: ApiAgent = {
+    ...SUPPORT,
+    tools: ["get_time", "pass_event", "open_memory_window"],
+  };
+  const draftTools = () => useAgentBuilderStore.getState().form?.tools;
+
+  it("opens the agent and shows the id as an unknown placeholder", async () => {
+    listAgents.mockResolvedValue({ agents: [WITH_REMOVED_TOOLS] });
+    listDefaultTools.mockResolvedValue({ tools: [builtIn("get_time", "Utility")] });
+
+    await renderPage();
+
+    expect(await screen.findByText("get_time")).toBeInTheDocument();
+    expect(screen.getByText("unknown (pass_eve…)")).toBeInTheDocument();
+    expect(screen.getByText("unknown (open_mem…)")).toBeInTheDocument();
+    expect(screen.getAllByText("Built-in")).toHaveLength(1);
+
+    // Nothing is dropped behind the user's back.
+    expect(draftTools()).toEqual(["get_time", "pass_event", "open_memory_window"]);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+
+    // Aj is told the same thing through get_page_data.
+    expect(page.getData!().data.attached_tools).toEqual([
+      { tool_id: "get_time", name: "get_time", source: "default", description: "Does get_time." },
+      { tool_id: "pass_event", name: null, source: "unknown" },
+      { tool_id: "open_memory_window", name: null, source: "unknown" },
+    ]);
+  });
+
+  it("lets the user detach the unknown tool", async () => {
+    listAgents.mockResolvedValue({ agents: [WITH_REMOVED_TOOLS] });
+    listDefaultTools.mockResolvedValue({ tools: [builtIn("get_time", "Utility")] });
+    await renderPage();
+    await screen.findByText("unknown (pass_eve…)");
+
+    // One "Remove tool" button per attached tool, in the order of the list.
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove tool" })[1]);
+
+    expect(draftTools()).toEqual(["get_time", "open_memory_window"]);
+    await waitFor(() => expect(screen.queryByText("unknown (pass_eve…)")).not.toBeInTheDocument());
+    expect(screen.getByText("unknown (open_mem…)")).toBeInTheDocument();
+
+    expect(await doPageAction("remove_tool", { tool_id: "open_memory_window" })).toEqual({ ok: true });
+    expect(draftTools()).toEqual(["get_time"]);
+  });
+
+  it("shows the tool as a normal built-in for as long as the API still returns it", async () => {
+    listAgents.mockResolvedValue({ agents: [WITH_REMOVED_TOOLS] });
+    listDefaultTools.mockResolvedValue({
+      tools: [
+        builtIn("get_time", "Utility"),
+        builtIn("pass_event", "Events"),
+        builtIn("open_memory_window", "Memory"),
+      ],
+    });
+
+    await renderPage();
+
+    expect(await screen.findByText("pass_event")).toBeInTheDocument();
+    expect(screen.getByText("open_memory_window")).toBeInTheDocument();
+    expect(screen.getAllByText("Built-in")).toHaveLength(3);
+    expect(screen.queryByText(/^unknown \(/)).not.toBeInTheDocument();
+  });
 });
 
 describe("/app/agents/[id] — Aj's edit_prompt page action", () => {

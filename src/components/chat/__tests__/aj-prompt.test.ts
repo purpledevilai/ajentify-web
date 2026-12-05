@@ -166,7 +166,7 @@ describe("Aj prompt playbooks", () => {
 
 describe("Aj prompt content", () => {
   it.each(["pass_event", "read_memory", "open_memory_window"])(
-    "does not mention %s, which is being removed from the platform",
+    "does not mention %s, which was removed from the platform",
     (name) => {
       expect(prompt).not.toContain(name);
     }
@@ -176,7 +176,7 @@ describe("Aj prompt content", () => {
     expect(prompt).not.toMatch(/jira/i);
   });
 
-  it("does not mention any of the retiring JSON-document memory tools", () => {
+  it("does not mention any of the removed JSON-document memory tools", () => {
     expect(prompt).not.toMatch(/\b(append|write|delete|read)_memory\b|view_memory_shape/);
   });
 

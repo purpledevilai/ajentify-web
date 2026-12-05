@@ -251,8 +251,10 @@ export default function StageDetailPage() {
   const validName = isValidStageName(draftName);
 
   // --- Save -----------------------------------------------------------------
-  const handleSave = async () => {
-    if (!stage || !isDirty || !validName) return;
+  /** Saves the name and description. Resolves to the error message when the
+   *  save failed, `null` when it succeeded or there was nothing to save. */
+  const handleSave = async (): Promise<string | null> => {
+    if (!stage || !isDirty || !validName) return null;
     setSaving(true);
     setSaveError(null);
     try {
@@ -262,8 +264,11 @@ export default function StageDetailPage() {
       });
       setStage(updated);
       toast.success("Stage saved");
+      return null;
     } catch (err) {
-      setSaveError(getErrorMessage(err, "Failed to save"));
+      const message = getErrorMessage(err, "Failed to save");
+      setSaveError(message);
+      return message;
     } finally {
       setSaving(false);
     }
@@ -409,7 +414,7 @@ export default function StageDetailPage() {
               documents: stageDocs.length,
             }
           : null,
-        note: "You can set name, description, active tab, and manifest JSON via the matching set_* actions. Saving, deleting, cloning, plan, and deploy are user actions.",
+        note: "set_name and set_description only change the draft (is_dirty turns true); call save to store them. set_manifest_json only fills the editor. Deleting, cloning, plan, and deploy are user actions.",
       },
       actions: {
         set_name: {
@@ -430,6 +435,11 @@ export default function StageDetailPage() {
           description:
             "Replace the JSON manifest in the editor. Only meaningful when on the JSON tab.",
           argsSchema: z.toJSONSchema(SetManifestArgs),
+        },
+        save: {
+          description:
+            "Save the stage's name and description, as the Save button does. It does not plan or deploy the manifest. Does nothing when there are no unsaved changes.",
+          argsSchema: { type: "object", properties: {}, additionalProperties: false },
         },
       },
     }),
@@ -478,11 +488,28 @@ export default function StageDetailPage() {
           setManifestText(parsed.value);
           return { ok: true };
         }
+        case "save": {
+          if (!isDirty) {
+            return { ok: true, saved: false, note: "There were no unsaved changes." };
+          }
+          if (!validName) {
+            return {
+              ok: false,
+              error:
+                "The stage name is not valid: use lowercase letters, digits and hyphens, starting with a letter.",
+            };
+          }
+          const failed = await handleSave();
+          if (failed) return { ok: false, error: failed };
+          return { ok: true, saved: true };
+        }
         default:
           return { ok: false, error: `unknown action: ${key}` };
       }
     },
-    [stage, SetNameArgs, SetTabArgs, SetManifestArgs]
+    // `save` reads the draft through `handleSave`, so re-register on every
+    // draft change.
+    [stage, isDirty, validName, draftName, draftDescription, SetNameArgs, SetTabArgs, SetManifestArgs]
   );
 
   // --- Render ---------------------------------------------------------------

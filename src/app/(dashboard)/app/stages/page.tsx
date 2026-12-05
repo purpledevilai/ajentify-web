@@ -109,7 +109,7 @@ export default function StagesPage() {
           description: s.description,
           updated_at: s.updated_at,
         })),
-        note: "Use list_stages for the full set of fields. Saving and deleting stages are user actions.",
+        note: "Use list_stages for the full set of fields. Open a stage to edit and save it. Deleting stages is a user action.",
       },
       actions: {
         set_search: {

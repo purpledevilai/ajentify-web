@@ -61,8 +61,12 @@ vi.mock("@/components/blocks/realtime-voice-selector", () => ({
 
 // --- API (the real stores sit on top of this) --------------------------------
 const listAgents = vi.fn();
+const updateAgent = vi.fn();
 vi.mock("@/lib/api/agents", () => ({
-  agentsApi: { list: (...a: unknown[]) => listAgents(...a) },
+  agentsApi: {
+    list: (...a: unknown[]) => listAgents(...a),
+    update: (...a: unknown[]) => updateAgent(...a),
+  },
 }));
 vi.mock("@/lib/api/tools", () => ({
   toolsApi: {
@@ -141,6 +145,7 @@ beforeEach(() => {
   page.getData = null;
   page.doAction = null;
   listAgents.mockReset();
+  updateAgent.mockReset();
   useAgentsStore.getState().reset();
   useAgentBuilderStore.getState().reset();
   useOrgStore.setState({ activeOrgId: "o1" });
@@ -277,5 +282,65 @@ describe("/app/agents/[id] — Aj's edit_prompt page action", () => {
 
     expect(await doPageAction("set_prompt", { value: "Brand new prompt." })).toEqual({ ok: true });
     expect(draftPrompt()).toBe("Brand new prompt.");
+  });
+});
+
+describe("/app/agents/[id] — Aj's save page action", () => {
+  it("saves the draft and reports which fields were saved", async () => {
+    updateAgent.mockImplementation(async (_id: string, patch: Partial<ApiAgent>) => ({
+      ...SUPPORT,
+      ...patch,
+    }));
+    await renderPage();
+
+    // Same handler for both calls, as when Aj edits and saves in one turn.
+    const handler = page.doAction!;
+    await handler("set_name", { value: "Helpdesk bot" });
+    await handler("edit_prompt", {
+      edits: [{ operation: "replace", target: "Tone: formal.", content: "Tone: friendly." }],
+    });
+    const result = await handler("save", {});
+
+    expect(result).toEqual({
+      ok: true,
+      saved: true,
+      saved_fields: ["agent_name", "prompt"],
+    });
+    expect(updateAgent).toHaveBeenCalledTimes(1);
+    expect(updateAgent).toHaveBeenCalledWith("a_support", {
+      agent_name: "Helpdesk bot",
+      prompt: PROMPT.replace("Tone: formal.", "Tone: friendly."),
+    });
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+    await waitFor(() => expect(page.getData!().data.is_dirty).toBe(false));
+  });
+
+  it("does nothing when there is nothing to save", async () => {
+    await renderPage();
+
+    expect(await doPageAction("save", {})).toMatchObject({ ok: true, saved: false });
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed save and keeps the draft", async () => {
+    updateAgent.mockRejectedValue(new Error("boom"));
+    await renderPage();
+
+    await doPageAction("set_name", { value: "Helpdesk bot" });
+    const result = await doPageAction("save", {});
+
+    expect(result).toMatchObject({ ok: false });
+    expect((result as { error: string }).error).toBeTruthy();
+    expect(useAgentBuilderStore.getState().form?.agent_name).toBe("Helpdesk bot");
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(true);
+  });
+
+  it("offers save and tells Aj the edits are a draft until then", async () => {
+    await renderPage();
+
+    const { data, actions } = page.getData!();
+    expect(actions.save).toBeDefined();
+    expect(actions).not.toHaveProperty("delete");
+    expect(String(data.note)).toContain("call save to store it");
   });
 });

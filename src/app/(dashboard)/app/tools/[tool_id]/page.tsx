@@ -129,9 +129,9 @@ export default function ToolBuilderPage() {
   }, []);
 
   // --- Aj page hooks ------------------------------------------------------
-  // Expose the current draft + a per-field set_* action for every editable
-  // field on this page. Save and Delete are deliberately NOT exposed — those
-  // remain user actions. The schema is passed as a JSON value (any shape)
+  // Expose the current draft, a per-field set_* action for every editable
+  // field on this page, and `save`. Delete is deliberately NOT exposed: it
+  // remains a user action. The schema is passed as a JSON value (any shape)
   // so the agent can hand back a full JSON Schema in one shot.
   const SetSchemaArgs = useMemo(
     () => z.object({ schema: z.unknown() }),
@@ -149,7 +149,7 @@ export default function ToolBuilderPage() {
         code_warning: codeWarning,
         draft: form,
         note:
-          "You can set any field via the matching set_* action; saving and deleting are user actions. The schema is a JSON Schema (Draft 2020-12) object — set_schema accepts the full schema as a JSON value.",
+          "The set_* actions only change the draft (is_dirty turns true); call save to store it. Deleting the tool is a user action. The schema is a JSON Schema (Draft 2020-12) object — set_schema accepts the full schema as a JSON value.",
       },
       actions: {
         set_name: {
@@ -180,6 +180,11 @@ export default function ToolBuilderPage() {
           description:
             "Toggle client-side execution. When true, the tool runs in the browser and `code` is unused.",
           argsSchema: z.toJSONSchema(z.object({ value: z.boolean() })),
+        },
+        save: {
+          description:
+            "Save the draft to the tool, as the Save button does. Agents that use the tool get the saved version. Does nothing when there are no unsaved changes.",
+          argsSchema: { type: "object", properties: {}, additionalProperties: false },
         },
       },
     }),
@@ -218,6 +223,23 @@ export default function ToolBuilderPage() {
             Boolean((args as { value: unknown }).value),
           );
           return { ok: true };
+        case "save": {
+          // Read the live store: `save` often follows a set_* call in the
+          // same turn, before this handler is re-registered.
+          const store = useToolBuilderStore.getState();
+          if (!store.isDirty()) {
+            return { ok: true, saved: false, note: "There were no unsaved changes." };
+          }
+          const saved = await store.save();
+          if (!saved) {
+            return {
+              ok: false,
+              error: useToolBuilderStore.getState().saveError ?? "The tool could not be saved.",
+            };
+          }
+          toast.success("Tool saved");
+          return { ok: true, saved: true };
+        }
         default:
           return { ok: false, error: `unknown action: ${key}` };
       }

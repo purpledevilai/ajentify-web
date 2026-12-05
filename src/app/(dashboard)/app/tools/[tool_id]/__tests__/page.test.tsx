@@ -9,10 +9,20 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({ tool_id: "t_weather" }),
 }));
 
-// --- Aj page hooks: not under test here -------------------------------------
+// --- Aj page hooks: hand the test what the page registers --------------------
+type PageData = { data: Record<string, unknown>; actions: Record<string, unknown> };
+type ActionHandler = (key: string, args: Record<string, unknown>) => Promise<unknown>;
+const page: { getData: (() => PageData) | null; doAction: ActionHandler | null } = {
+  getData: null,
+  doAction: null,
+};
 vi.mock("@ajentify/chat", () => ({
-  useGetPageData: () => {},
-  useDoPageAction: () => {},
+  useGetPageData: (getter: () => PageData) => {
+    page.getData = getter;
+  },
+  useDoPageAction: (handler: ActionHandler) => {
+    page.doAction = handler;
+  },
 }));
 
 const toastSuccess = vi.fn();
@@ -32,11 +42,13 @@ vi.mock("@/components/primitives/code-editor", () => ({
 // --- API (the real stores sit on top of this) --------------------------------
 const listTools = vi.fn();
 const deleteTool = vi.fn();
+const updateTool = vi.fn();
 const listAgents = vi.fn();
 vi.mock("@/lib/api/tools", () => ({
   toolsApi: {
     list: (...a: unknown[]) => listTools(...a),
     delete: (...a: unknown[]) => deleteTool(...a),
+    update: (...a: unknown[]) => updateTool(...a),
   },
 }));
 vi.mock("@/lib/api/agents", () => ({
@@ -103,7 +115,9 @@ async function openDeleteDialog() {
 }
 
 beforeEach(() => {
-  for (const m of [router.replace, toastSuccess, toastError, listTools, deleteTool, listAgents]) {
+  page.getData = null;
+  page.doAction = null;
+  for (const m of [router.replace, toastSuccess, toastError, listTools, deleteTool, updateTool, listAgents]) {
     m.mockReset();
   }
   for (const store of [useToolsStore, useAgentsStore, usePdStore, useModelsStore]) {
@@ -176,5 +190,53 @@ describe("/app/tools/[id] — deleting the tool", () => {
     expect(dialog).toHaveTextContent(
       "This will permanently remove this tool. It will be removed from any agents that use it. This cannot be undone."
     );
+  });
+});
+
+describe("/app/tools/[id] — Aj's save page action", () => {
+  it("saves the draft when Aj edits and saves in one turn", async () => {
+    updateTool.mockImplementation(async (_id: string, patch: Partial<ApiTool>) => ({
+      ...WEATHER,
+      ...patch,
+    }));
+    await renderPage();
+
+    const handler = page.doAction!;
+    await handler("set_description", { value: "Current weather for a city" });
+    const result = await handler("save", {});
+
+    expect(result).toEqual({ ok: true, saved: true });
+    expect(updateTool).toHaveBeenCalledWith("t_weather", {
+      description: "Current weather for a city",
+    });
+    expect(useToolBuilderStore.getState().isDirty()).toBe(false);
+    expect(toastSuccess).toHaveBeenCalledWith("Tool saved");
+  });
+
+  it("does nothing when there is nothing to save", async () => {
+    await renderPage();
+
+    expect(await page.doAction!("save", {})).toMatchObject({ ok: true, saved: false });
+    expect(updateTool).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed save and keeps the draft", async () => {
+    updateTool.mockRejectedValue(new Error("boom"));
+    await renderPage();
+
+    await page.doAction!("set_description", { value: "Changed" });
+    const result = await page.doAction!("save", {});
+
+    expect(result).toMatchObject({ ok: false });
+    expect((result as { error: string }).error).toBeTruthy();
+    expect(useToolBuilderStore.getState().isDirty()).toBe(true);
+  });
+
+  it("offers save but not delete", async () => {
+    await renderPage();
+
+    const { actions } = page.getData!();
+    expect(actions.save).toBeDefined();
+    expect(actions).not.toHaveProperty("delete");
   });
 });

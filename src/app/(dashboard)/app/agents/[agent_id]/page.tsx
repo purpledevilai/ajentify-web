@@ -271,9 +271,9 @@ export default function AgentBuilderPage() {
   }, [tools, defaultTools, paramDefs]);
 
   // --- Aj page hooks ------------------------------------------------------
-  // Expose the current draft + a per-field set_* action for each editable
-  // field on this page. Save and Delete are deliberately NOT exposed — those
-  // remain user actions (human-in-the-loop). Hooks must run unconditionally
+  // Expose the current draft, a per-field set_* action for each editable
+  // field on this page, and `save`. Delete is deliberately NOT exposed: it
+  // remains a user action. Hooks must run unconditionally
   // before any early returns.
   const PromptArgNamesArgs = useMemo(
     () => z.object({ names: z.array(z.string()) }),
@@ -334,7 +334,7 @@ export default function AgentBuilderPage() {
           description: f.description,
         })),
         note:
-          "You can set any field via the matching set_* action; saving and deleting are user actions. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools).",
+          "The set_* actions, edit_prompt, the tool actions and the filesystem actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools).",
       },
       actions: {
         set_name: {
@@ -408,6 +408,11 @@ export default function AgentBuilderPage() {
           description:
             "Detach a filesystem memory by removing its prompt snippet (tools are left attached).",
           argsSchema: z.toJSONSchema(FilesystemIdArgs),
+        },
+        save: {
+          description:
+            "Save the draft to the agent, as the Save button does. The saved prompt and tools apply from the agent's next turn. Returns the fields that were saved; does nothing when there are no unsaved changes.",
+          argsSchema: { type: "object", properties: {}, additionalProperties: false },
         },
       },
     }),
@@ -522,6 +527,19 @@ export default function AgentBuilderPage() {
             detachFilesystemFromPrompt(form.prompt, parsed.filesystem_id),
           );
           return { ok: true };
+        }
+        case "save": {
+          // Read the live store: `save` often follows a set_* call in the
+          // same turn, before this handler is re-registered.
+          const store = useAgentBuilderStore.getState();
+          if (!store.isDirty()) {
+            return { ok: true, saved: false, note: "There were no unsaved changes." };
+          }
+          const savedFields = Object.keys(store.changedFields());
+          await store.save();
+          const { saveError: failed } = useAgentBuilderStore.getState();
+          if (failed) return { ok: false, error: failed };
+          return { ok: true, saved: true, saved_fields: savedFields };
         }
         default:
           return { ok: false, error: `unknown action: ${key}` };

@@ -1,0 +1,138 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, it, expect } from "vitest";
+
+import { createAjToolHandlers } from "../aj-chat-shell";
+
+/**
+ * Holds the three places that describe Aj's tools together: the manifest
+ * (`ajentify.json`, what the model is told), the chat shell (what runs in the
+ * browser) and the quick reference in the system prompt.
+ */
+
+interface ManifestTool {
+  name: string;
+  description?: string;
+  input_schema?: { type?: string; properties?: Record<string, unknown> };
+  input_schema_file?: string;
+  code?: string;
+  code_file?: string;
+  is_client_side_tool?: boolean;
+}
+
+interface Manifest {
+  tools: Record<string, ManifestTool>;
+  agents: Record<string, { prompt_file?: string; tools?: string[] }>;
+}
+
+// vitest runs from the repo root.
+const ROOT = process.cwd();
+const manifest = JSON.parse(readFileSync(path.join(ROOT, "ajentify.json"), "utf8")) as Manifest;
+const aj = manifest.agents.aj;
+const attached = aj.tools ?? [];
+
+/**
+ * Built-in client-side tools from the platform's registry ("Web Chat"
+ * category). They are attached by id and need no manifest entry.
+ */
+const BUILT_IN_WEB_CHAT_TOOLS = ["get_page_data", "do_page_action", "navigate"];
+/** Routed by `@ajentify/chat` to the page hooks, not to the shell. */
+const HANDLED_BY_PAGE_HOOKS = ["get_page_data", "do_page_action"];
+
+const handlerNames = Object.keys(createAjToolHandlers({ navigateTo: () => {} }));
+
+describe("Aj manifest", () => {
+  it("attaches the page tools, navigation and docs", () => {
+    for (const id of [...BUILT_IN_WEB_CHAT_TOOLS, "view_docs"]) {
+      expect(attached).toContain(id);
+    }
+  });
+
+  it("attaches the list tools for every resource Aj helps set up", () => {
+    for (const id of [
+      "list_mcp_connections",
+      "list_filesystems",
+      "list_phone_numbers",
+      "list_schedules",
+      "list_integrations",
+      "list_default_tools",
+    ]) {
+      expect(attached).toContain(id);
+    }
+  });
+
+  it("defines every attached tool, or it is a built-in Web Chat tool", () => {
+    const undefinedTools = attached.filter(
+      (id) => !(id in manifest.tools) && !BUILT_IN_WEB_CHAT_TOOLS.includes(id)
+    );
+    expect(undefinedTools).toEqual([]);
+  });
+
+  it("attaches each tool once and leaves no defined tool unattached", () => {
+    expect(new Set(attached).size).toBe(attached.length);
+    expect(Object.keys(manifest.tools).filter((id) => !attached.includes(id))).toEqual([]);
+  });
+
+  it("keeps every tool client-side: server-side tools would act on Aj's own org", () => {
+    for (const [id, tool] of Object.entries(manifest.tools)) {
+      expect(tool.is_client_side_tool, id).toBe(true);
+      expect(tool.code ?? tool.code_file, id).toBeUndefined();
+    }
+  });
+
+  it("names each tool after its key and describes it for the model", () => {
+    for (const [id, tool] of Object.entries(manifest.tools)) {
+      expect(tool.name, id).toBe(id);
+      expect((tool.description ?? "").length, id).toBeGreaterThan(40);
+    }
+  });
+
+  it("has a handler in the chat shell for every client-side tool the page hooks do not handle", () => {
+    const needHandler = attached.filter((id) => !HANDLED_BY_PAGE_HOOKS.includes(id));
+    expect(needHandler.filter((id) => !handlerNames.includes(id))).toEqual([]);
+  });
+
+  it("has no handler for a tool Aj is not given", () => {
+    expect(handlerNames.filter((id) => !attached.includes(id))).toEqual([]);
+  });
+
+  it("declares the arguments of the tools that take them", () => {
+    expect(Object.keys(manifest.tools.list_default_tools.input_schema?.properties ?? {})).toEqual([
+      "category",
+      "tool_id",
+    ]);
+    expect(Object.keys(manifest.tools.list_schedules.input_schema?.properties ?? {})).toEqual([
+      "agent_id",
+    ]);
+  });
+
+  it("does not mention integrations that do not exist or tools being retired", () => {
+    const text = JSON.stringify(manifest);
+    expect(text).not.toMatch(/jira/i);
+    for (const banned of ["pass_event", "read_memory", "open_memory_window"]) {
+      expect(text).not.toContain(banned);
+    }
+  });
+});
+
+describe("Aj prompt tool reference", () => {
+  const prompt = readFileSync(path.join(ROOT, aj.prompt_file ?? ""), "utf8");
+  const heading = "# Your tools";
+  const reference = prompt.slice(prompt.indexOf(heading));
+
+  it("is the last section of the prompt", () => {
+    expect(aj.prompt_file).toBe("prompts/aj.md");
+    expect(prompt).toContain(heading);
+    expect(reference.slice(heading.length)).not.toMatch(/^# /m);
+  });
+
+  it("lists exactly the tools attached to Aj", () => {
+    // Every `name` or `name(args)` in backticks. Argument names sit inside
+    // the parentheses, and `list_*` / `/docs` are not identifiers, so none
+    // of those match.
+    const listed = new Set(
+      [...reference.matchAll(/`([a-z][a-z0-9_]*)(?:\([^`]*\))?`/g)].map((m) => m[1])
+    );
+    expect([...listed].sort()).toEqual([...attached].sort());
+  });
+});

@@ -88,7 +88,7 @@ export default function DocumentsPage() {
           logical_name: d.logical_name,
           updated_at: d.updated_at,
         })),
-        note: "Use list_json_documents for full fields. Saving and deleting are user actions.",
+        note: "Use list_json_documents for full fields. Open a document to edit and save it. Deleting is a user action.",
       },
       actions: {
         set_search: {

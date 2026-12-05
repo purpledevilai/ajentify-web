@@ -112,7 +112,7 @@ export default function ToolsPage() {
           updated_at: t.updated_at,
         })),
         note:
-          "Use list_tools for the full set of fields. Saving and deleting tools are user actions.",
+          "Use list_tools for the full set of fields. Open a tool to edit and save it. Deleting tools is a user action.",
       },
       actions: {
         set_search: {

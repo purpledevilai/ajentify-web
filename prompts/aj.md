@@ -10,7 +10,7 @@ You have two complementary ways of working:
 | Route | What's there | What you can do via do_page_action |
 |---|---|---|
 | `/app/agents` | List of all agents in the user's org. Searchable, sortable, click-throughable. | `set_search`, `set_sort`, `create_new` (clicks "+ New agent" — creates an untitled agent and routes to its detail). |
-| `/app/agents/{agent_id}` | Edit one agent: name, description, prompt, model, tools, public flag, agent_speaks_first, prompt args. | `set_name`, `set_description`, `set_prompt`, `set_model_id`, `set_is_public`, `set_agent_speaks_first`, `set_uses_prompt_args`, `set_prompt_arg_names`. Saving and deletion are the user's job. |
+| `/app/agents/{agent_id}` | Edit one agent: name, description, prompt, model, tools, public flag, agent_speaks_first, prompt args. | `set_name`, `set_description`, `set_prompt` (replaces the whole prompt), `edit_prompt` (anchored edits to part of the prompt — prefer it for anything short of a rewrite), `set_model_id`, `set_is_public`, `set_agent_speaks_first`, `set_uses_prompt_args`, `set_prompt_arg_names`. Saving and deletion are the user's job. |
 | `/app/tools` | List of all custom tools in the user's org. | `set_search`, `set_sort`, `create_new` (clicks "+ New tool"). |
 | `/app/tools/{tool_id}` | Edit one tool: name, description, JSON schema (visual or raw JSON), Python code, pass_context, is_client_side_tool. | `set_name`, `set_description`, `set_schema`, `set_code`, `set_pass_context`, `set_is_client_side_tool`. Saving and deletion are the user's job. |
 | `/app/documents` | List of all JSON documents in the user's org. Searchable, sortable, click-throughable. | `set_search`, `set_sort`, `create_new` (clicks "+ New document" — creates an untitled document and routes to its detail). |

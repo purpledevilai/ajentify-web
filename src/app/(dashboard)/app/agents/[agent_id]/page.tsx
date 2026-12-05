@@ -18,7 +18,14 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { z } from "zod";
-import { useDoPageAction, useGetPageData } from "@ajentify/chat";
+import {
+  EDITS_SCHEMA,
+  TextEditError,
+  applyEdits,
+  useDoPageAction,
+  useGetPageData,
+  type EditOperation,
+} from "@ajentify/chat";
 import { Button } from "@/components/primitives/button";
 import { CopyButton } from "@/components/blocks/copy-button";
 import { Textarea } from "@/components/ui/textarea";
@@ -78,6 +85,16 @@ const DEFAULT_NEW_AGENT_NAME = "Untitled agent";
 /** Number of attached tools to show before the list collapses behind a
  *  "Show N more" toggle. Mirrors the prompt's collapse pattern. */
 const TOOLS_COLLAPSED_LIMIT = 5;
+
+/** Args of the `edit_prompt` page action. Aj only learns the `edits` shape
+ *  from this schema (it arrives in the get_page_data result), so it carries
+ *  the package's canonical one unchanged. */
+const EDIT_PROMPT_ARGS_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["edits"],
+  properties: { edits: EDITS_SCHEMA },
+};
 
 export default function AgentBuilderPage() {
   const router = useRouter();
@@ -317,7 +334,7 @@ export default function AgentBuilderPage() {
           description: f.description,
         })),
         note:
-          "You can set any field via the matching set_* action; saving and deleting are user actions. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools).",
+          "You can set any field via the matching set_* action; saving and deleting are user actions. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools).",
       },
       actions: {
         set_name: {
@@ -329,8 +346,14 @@ export default function AgentBuilderPage() {
           argsSchema: z.toJSONSchema(z.object({ value: z.string() })),
         },
         set_prompt: {
-          description: "Replace the agent's system prompt with `value`.",
+          description:
+            "Replace the agent's whole system prompt with `value`. To change part of it, use edit_prompt.",
           argsSchema: z.toJSONSchema(z.object({ value: z.string() })),
+        },
+        edit_prompt: {
+          description:
+            "Change part of the system prompt (`draft.prompt`) with anchored edits. All-or-nothing: on failure nothing changes and the error says which edit failed.",
+          argsSchema: EDIT_PROMPT_ARGS_SCHEMA,
         },
         set_model_id: {
           description:
@@ -409,6 +432,28 @@ export default function AgentBuilderPage() {
         case "set_prompt":
           setField("prompt", String((args as { value: unknown }).value ?? ""));
           return { ok: true };
+        case "edit_prompt": {
+          // Read the live draft: a second edit_prompt in the same turn can
+          // run before this handler is re-registered with the new `form`.
+          const current =
+            useAgentBuilderStore.getState().form?.prompt ?? form.prompt;
+          try {
+            const { text, summary } = applyEdits(
+              current,
+              (args as { edits: EditOperation[] }).edits,
+            );
+            setField("prompt", text);
+            return { ok: true, summary };
+          } catch (err) {
+            if (!(err instanceof TextEditError)) throw err;
+            return {
+              ok: false,
+              error: err.message,
+              code: err.code,
+              details: err.details,
+            };
+          }
+        }
         case "set_model_id":
           setField("model_id", String((args as { value: unknown }).value ?? ""));
           return { ok: true };

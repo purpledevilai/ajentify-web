@@ -232,7 +232,7 @@ export default function DocumentsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Documents"
-        subtitle="JSON documents for agent memory and structured data."
+        subtitle="JSON documents for structured data."
         actions={
           <>
             <Button

@@ -13,7 +13,12 @@ import { createAjToolHandlers } from "../aj-chat-shell";
 interface ManifestTool {
   name: string;
   description?: string;
-  input_schema?: { type?: string; properties?: Record<string, unknown> };
+  input_schema?: {
+    type?: string;
+    properties?: Record<string, { type?: string | string[]; description?: string }>;
+    required?: string[];
+    additionalProperties?: boolean;
+  };
   input_schema_file?: string;
   code?: string;
   code_file?: string;
@@ -61,6 +66,13 @@ describe("Aj manifest", () => {
     }
   });
 
+  it("attaches the tools that find and read conversations", () => {
+    for (const id of ["list_contexts", "read_context"]) {
+      expect(attached).toContain(id);
+      expect(handlerNames).toContain(id);
+    }
+  });
+
   it("defines every attached tool, or it is a built-in Web Chat tool", () => {
     const undefinedTools = attached.filter(
       (id) => !(id in manifest.tools) && !BUILT_IN_WEB_CHAT_TOOLS.includes(id)
@@ -104,6 +116,42 @@ describe("Aj manifest", () => {
     expect(Object.keys(manifest.tools.list_schedules.input_schema?.properties ?? {})).toEqual([
       "agent_id",
     ]);
+    expect(Object.keys(manifest.tools.list_contexts.input_schema?.properties ?? {})).toEqual([
+      "agent_id",
+      "client_id",
+      "limit",
+      "cursor",
+    ]);
+    expect(Object.keys(manifest.tools.read_context.input_schema?.properties ?? {})).toEqual([
+      "context_id",
+      "offset",
+      "limit",
+      "include_tool_io",
+      "include_system_prompt",
+    ]);
+  });
+
+  it("requires only read_context's context_id, and lets every optional argument be null", () => {
+    expect(manifest.tools.list_contexts.input_schema?.required).toEqual([]);
+    expect(manifest.tools.read_context.input_schema?.required).toEqual(["context_id"]);
+    for (const id of ["list_default_tools", "list_schedules", "list_contexts", "read_context"]) {
+      const schema = manifest.tools[id].input_schema!;
+      expect(schema.type, id).toBe("object");
+      expect(schema.additionalProperties, id).toBe(false);
+      for (const [name, property] of Object.entries(schema.properties ?? {})) {
+        expect((property.description ?? "").length, `${id}.${name}`).toBeGreaterThan(20);
+        if ((schema.required ?? []).includes(name)) continue;
+        // A model that fills in every argument sends null for the ones it omits.
+        expect(property.type, `${id}.${name}`).toContain("null");
+      }
+    }
+  });
+
+  it("tells the model how read_context marks a cut and how to continue", () => {
+    const description = manifest.tools.read_context.description ?? "";
+    expect(description).toContain("[truncated: first N of M characters shown]");
+    expect(description).toContain("next_offset");
+    expect(description).toContain("include_tool_io");
   });
 
   it("does not mention integrations that do not exist or built-in tools that were removed", () => {

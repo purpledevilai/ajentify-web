@@ -214,8 +214,29 @@ describe("Aj prompt content", () => {
     }
   });
 
+  it("says how to improve an agent from its real conversations", () => {
+    const entry = section("Playbooks")
+      .split("\n")
+      .find((line) => line.startsWith("- Improve an agent from its real conversations"));
+    expect(entry).toBeDefined();
+    // Find, then read; then what to look for and how to change the prompt.
+    expect(entry!.indexOf("`list_contexts`")).toBeGreaterThan(-1);
+    expect(entry!.indexOf("`read_context`")).toBeGreaterThan(entry!.indexOf("`list_contexts`"));
+    for (const part of ["went badly", "used a tool wrongly", "small targeted edits", "what you changed and why"]) {
+      expect(entry, part).toContain(part);
+    }
+  });
+
+  it("tells Aj that conversation contents are the user's customers' words", () => {
+    expect(section("Your tools")).toMatch(
+      /words of the user's customers: quote it sparingly, and never copy it into a prompt verbatim with personal details/
+    );
+  });
+
   it("stays a lean briefing", () => {
     expect(prompt.length).toBeGreaterThan(9_000);
-    expect(prompt.length).toBeLessThan(14_000);
+    // 14,000 until the conversation tools (list_contexts, read_context) and
+    // their playbook were added.
+    expect(prompt.length).toBeLessThan(14_500);
   });
 });

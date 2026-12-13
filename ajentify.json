@@ -83,6 +83,66 @@
       },
       "is_client_side_tool": true
     },
+    "list_contexts": {
+      "name": "list_contexts",
+      "description": "Find conversations (contexts) in the user's current organization, newest first. Pass `agent_id` for one agent's conversations, which is the usual call; `client_id` narrows to one end user. One list covers both places conversations are kept: those started through the API or on a public agent, and the signed-in user's own (dashboard chats, and runs of schedules they created). Returns {count, contexts, next_cursor}. Each conversation has context_id, agent_id, agent_name, owner_kind ('api_key' = started by the user's backend with an organization API key, 'public' = a visitor on a public agent, 'user' = the signed-in user), source ('organization' or 'own_history', the list it was found in), client_id, last_message_preview (the start of its latest message), created_at and updated_at (Unix seconds). Messages are not included: read a conversation with read_context. For older conversations pass next_cursor back as `cursor`, keeping the other arguments the same; it is null at the end. Conversations that other dashboard users started are private to them and are never listed. If `failed_sources` is present, that part could not be read and the list is incomplete.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": ["string", "null"],
+            "description": "List only this agent's conversations. Omit to list the conversations of every agent in the organization."
+          },
+          "client_id": {
+            "type": ["string", "null"],
+            "description": "List only the conversations with this client id, which groups one end user's conversations."
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "description": "Conversations per page, 1 to 50. Defaults to 20. A page can hold a few more than this when the signed-in user's own conversations fall in the same period."
+          },
+          "cursor": {
+            "type": ["string", "null"],
+            "description": "The next_cursor of the previous result, to get the next (older) page. Omit to start from the newest conversation."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "read_context": {
+      "name": "read_context",
+      "description": "Read one conversation's messages in order, by context_id (from list_contexts, a schedule's last_context_id, or a contexts page). Returns the conversation's facts (agent_id, agent_name, model_id, owner_kind, client_id, created_at, updated_at, total_messages, message_counts) and `messages`, each with `index` and `role`: 'human', 'ai' or 'system' with `text`; 'tool_call' with `tool_name`; 'tool_result' with `tool_name` and `output_chars`. Tool inputs and outputs are left out unless `include_tool_io` is true. The result is kept small: a long message is cut, ends with '…[truncated: first N of M characters shown]' and has truncated: true, and a long conversation stops early. `next_offset` is the index to continue from (null after the last message): pass it as `offset`. To read more of one cut message, call again with its index as `offset` and `limit` 1. `include_system_prompt` adds the system prompt the conversation was created with, to compare with the agent's current prompt. A failure comes back as {error, code}, where code is 'not_found', 'no_access' (a conversation another dashboard user started) or 'load_failed'. Values under credential-like names (tokens, keys, passwords) are replaced with '[redacted]'.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "context_id": {
+            "type": "string",
+            "description": "The id of the conversation to read."
+          },
+          "offset": {
+            "type": ["integer", "null"],
+            "description": "Index of the first message to return, counting from 0. Defaults to 0. Indexes count tool calls and tool results whether or not their contents are shown."
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "description": "How many messages to return at most, 1 to 100. Defaults to 50. Fewer come back when the result would grow too large. With 1, the single message is shown at much greater length."
+          },
+          "include_tool_io": {
+            "type": ["boolean", "null"],
+            "description": "Set true to include what each tool was called with (`input`, as JSON text) and what it returned (`output`), each shortened. Use it when checking whether the agent used a tool correctly. Defaults to false."
+          },
+          "include_system_prompt": {
+            "type": ["boolean", "null"],
+            "description": "Set true to include `system_prompt`, the agent's prompt as it was when this conversation was created. Defaults to false."
+          }
+        },
+        "required": ["context_id"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
     "list_parameter_definitions": {
       "name": "list_parameter_definitions",
       "description": "List the parameter definitions in the user's current organization. A parameter definition is a stored JSON Schema, referenced by pd_id from a custom tool (its input schema) or an SRE (its output schema). Each entry has pd_id and schema.",
@@ -132,6 +192,8 @@
         "list_filesystems",
         "list_phone_numbers",
         "list_schedules",
+        "list_contexts",
+        "read_context",
         "list_stages",
         "list_sres",
         "list_parameter_definitions",

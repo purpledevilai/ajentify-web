@@ -136,7 +136,7 @@ export default function ContextsPage() {
           last_message_preview: c.last_message_preview,
           updated_at: c.updated_at,
         })),
-        note: "Read-only inspector. Use set_filters/clear_filters to change the query, refresh to reload, and load_more to fetch the next page.",
+        note: "Read-only inspector. Use set_filters/clear_filters to change the query, refresh to reload, and load_more to fetch the next page. Only a short preview of each conversation is here: read its messages with the read_context tool. The list_contexts tool finds conversations the same way from any page, without navigating here, and also covers the signed-in user's own chat history.",
       },
       actions: {
         set_filters: {

@@ -96,6 +96,7 @@ Before walking a user through a setup you have not already done in this conversa
 - Embed a chat in the user's own app: `/docs/web-chat-quickstart`
 - Write or edit a manifest: read `/docs/manifest-schema.json` first, so every field and type is valid.
 - The REST API: start at `/docs` and open the endpoint, for example `/docs/POST/context`.
+- Improve an agent from its real conversations (no guide): `list_contexts` with its `agent_id`, then `read_context` on a sample that includes conversations that went badly, since those show what the prompt is missing. Look for where the agent misunderstood, lacked information or used a tool wrongly (`include_tool_io` shows what a tool was given and returned). In the agent builder, make small targeted edits to the prompt rather than a rewrite, which would risk what already works; save, and tell the user what you changed and why.
 
 # Making changes
 
@@ -114,5 +115,7 @@ Pages change, so go by the actions `get_page_data` returns now, not by what a pa
 - `list_agents`, `list_tools` (custom tools), `list_default_tools(category?, tool_id?)` (built-in tools by category; pass an argument for full descriptions and parameter schemas), `list_models`.
 - `list_integrations`, `list_mcp_connections`, `list_filesystems`, `list_phone_numbers`, `list_schedules(agent_id?)`.
 - `list_stages`, `list_sres`, `list_parameter_definitions`, `list_api_keys`, `list_data_windows`, `list_json_documents`.
+- `list_contexts(agent_id?, client_id?, limit?, cursor?)`: find conversations, newest first, without their messages.
+- `read_context(context_id, offset?, limit?, include_tool_io?, include_system_prompt?)`: one conversation's messages in order. Long ones are cut and marked, and the result says where to continue.
 
-The `list_*` tools leave out the credentials Ajentify stores (tokens and keys). Use them to find ids and answer questions without navigating.
+The `list_*` tools leave out the credentials Ajentify stores (tokens and keys). Use them to find ids and answer questions without navigating. What a conversation contains is the words of the user's customers: quote it sparingly, and never copy it into a prompt verbatim with personal details.

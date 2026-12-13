@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { toast } from "sonner";
 import { z } from "zod";
 import {
   EDITS_SCHEMA,
@@ -69,12 +70,24 @@ import { filesystemToolIds, unionToolIds } from "@/lib/filesystems/tools";
 import { useModelsStore } from "@/lib/stores/models-store";
 import { usePdStore } from "@/lib/stores/parameter-definitions-store";
 import {
+  schedulesActions,
+  selectAgentSchedules,
+  useSchedulesStore,
+} from "@/lib/stores/schedules-store";
+import {
+  browserTimezone,
+  describeExpression,
+  isPlausibleExpression,
+} from "@/lib/schedules/expression";
+import { getErrorCode, getErrorMessage } from "@/lib/api/errors";
+import {
   getParamNamesFromSchema,
   getToolParamNames,
   type ToolParamName,
 } from "@/lib/utils/tool-signature";
 import { cn } from "@/lib/utils";
 import { RealtimeVoiceSelector } from "@/components/blocks/realtime-voice-selector";
+import type { ApiSchedule, UpdateScheduleParams } from "@/types/api";
 
 /**
  * Name assigned by the agents list page when a brand-new agent is created.
@@ -95,6 +108,207 @@ const EDIT_PROMPT_ARGS_SCHEMA = {
   required: ["edits"],
   properties: { edits: EDITS_SCHEMA },
 };
+
+// --- Schedules, as Aj sees and changes them --------------------------------
+// Schedules are their own resource (see AgentSchedulesSection): the actions
+// below call the API at once and never touch the agent draft. Aj learns the
+// expression syntax only from these descriptions, so they spell out what the
+// API accepts (ajentify-api `Models/Schedule.assert_valid_expression`).
+
+const SCHEDULE_EXPRESSION_FORMS =
+  "Three forms, in EventBridge Scheduler syntax. " +
+  "(1) Fixed interval: `rate(2 hours)`. The unit is minute(s), hour(s) or day(s), singular for 1 (`rate(1 day)`) and plural otherwise. " +
+  "(2) Cron: `cron(0 9 ? * MON-FRI *)` is 09:00 on weekdays. This is the six-field EventBridge form, `cron(minutes hours day-of-month month day-of-week year)`, not five-field Unix cron. Hour and minute are in the schedule's `timezone`. Exactly one of day-of-month and day-of-week must be `?`; write days of the week as names (SUN to SAT). More examples: `cron(0 9 * * ? *)` is 09:00 every day, `cron(30 17 ? * MON,WED,FRI *)` is 17:30 on those days, `cron(0 8 1 * ? *)` is 08:00 on the 1st of each month. " +
+  "(3) One-off: `at(2026-11-05T09:00:00)` runs once at that local date and time in `timezone` (seconds are required; no offset and no Z). The schedule stays listed afterwards.";
+
+const SCHEDULE_TIMEZONE_HELP =
+  "IANA timezone the expression is read in, for example `Australia/Melbourne`.";
+
+const ScheduleExpressionArg = z.string();
+const SchedulePromptArgsArg = z.record(z.string(), z.string());
+
+const CreateScheduleArgs = z.strictObject({
+  schedule_expression: ScheduleExpressionArg.describe(
+    `When the agent runs. ${SCHEDULE_EXPRESSION_FORMS}`,
+  ),
+  timezone: z
+    .string()
+    .optional()
+    .describe(
+      `${SCHEDULE_TIMEZONE_HELP} Default: the browser's timezone, shown as \`default_schedule_timezone\` in the page data.`,
+    ),
+  message: z
+    .string()
+    .optional()
+    .describe(
+      "Kick-off message sent to the agent as the user's first message of every run: what it should do. Without one the agent runs on its system prompt alone.",
+    ),
+  prompt_args: SchedulePromptArgsArg.optional().describe(
+    'Values for the agent\'s prompt arguments on every run, as a map of argument name to text, for example {"ARG_TOPIC": "AI news"}. Keys must be among the saved agent\'s prompt argument names (`draft.prompt_arg_names` once saved). Stored as given: a name you leave out is not filled in.',
+  ),
+  enabled: z
+    .boolean()
+    .optional()
+    .describe("false creates the schedule paused. Default true."),
+});
+
+const UpdateScheduleArgs = z.strictObject({
+  schedule_id: z
+    .string()
+    .describe("The schedule to change: a `schedule_id` from `schedules` in the page data."),
+  schedule_expression: ScheduleExpressionArg.optional().describe(
+    `New timing. ${SCHEDULE_EXPRESSION_FORMS}`,
+  ),
+  timezone: z.string().optional().describe(SCHEDULE_TIMEZONE_HELP),
+  message: z
+    .string()
+    .nullable()
+    .optional()
+    .describe(
+      "New kick-off message. null or an empty string removes it; the agent then runs on its system prompt alone.",
+    ),
+  prompt_args: SchedulePromptArgsArg.nullable()
+    .optional()
+    .describe(
+      "New prompt argument values. Replaces the whole stored map, so include every name that should keep a value. null or {} removes them all.",
+    ),
+  enabled: z
+    .boolean()
+    .optional()
+    .describe("false pauses the schedule and keeps its settings; true resumes it."),
+});
+
+const ScheduleIdArgs = z.strictObject({
+  schedule_id: z
+    .string()
+    .describe("A `schedule_id` from `schedules` in the page data."),
+});
+
+const SCHEDULE_ARGS_SCHEMAS = {
+  create: z.toJSONSchema(CreateScheduleArgs),
+  update: z.toJSONSchema(UpdateScheduleArgs),
+  id: z.toJSONSchema(ScheduleIdArgs),
+};
+
+/** Row title, as the Schedules section shows it: the legacy `name` when one
+ *  was stored, else the human summary of the expression. */
+function scheduleTitle(s: ApiSchedule): string {
+  return s.name?.trim() || describeExpression(s.schedule_expression, s.timezone);
+}
+
+/** One schedule as Aj sees it, in the page data and in action results.
+ *  `created_by`, `client_id` and `org_id` are left out. */
+function scheduleForAj(s: ApiSchedule) {
+  return {
+    schedule_id: s.schedule_id,
+    name: s.name ?? null,
+    schedule_expression: s.schedule_expression,
+    description: describeExpression(s.schedule_expression, s.timezone),
+    timezone: s.timezone,
+    enabled: s.enabled,
+    message: s.message ?? null,
+    prompt_args: s.prompt_args ?? null,
+    run_count: s.run_count,
+    last_run_at: s.last_run_at ?? null,
+    last_status: s.last_status ?? null,
+    last_error: s.last_error ?? null,
+    last_context_id: s.last_context_id ?? null,
+  };
+}
+
+type ScheduleActionFailure = { ok: false; error: string; code?: string };
+
+const SCHEDULE_EXPRESSION_ERROR =
+  "schedule_expression must be rate(...), cron(...) or at(...), for example rate(2 hours), cron(0 9 ? * MON-FRI *) or at(2026-11-05T09:00:00).";
+
+/** What Aj can do about each server error code, on top of the server's own
+ *  message. The first three are the codes the schedule dialog also maps. */
+const SCHEDULE_ERROR_HINTS: Record<string, string> = {
+  invalid_schedule_expression: `That schedule expression isn't valid. ${SCHEDULE_EXPRESSION_ERROR}`,
+  invalid_timezone:
+    "That timezone isn't recognised. Use an IANA name such as Australia/Melbourne.",
+  invalid_prompt_args:
+    "The prompt arguments don't match what this agent expects. Keys must be among the saved agent's prompt argument names; if you changed the names in the draft, call save first.",
+  schedule_not_found:
+    "That schedule no longer exists on the server; it may have been deleted elsewhere.",
+};
+
+function scheduleFailure(err: unknown, fallback: string): ScheduleActionFailure {
+  const code = getErrorCode(err);
+  const serverMsg = getErrorMessage(err, "");
+  const hint = code ? SCHEDULE_ERROR_HINTS[code] : undefined;
+  const error = hint
+    ? serverMsg
+      ? `${hint} Server message: ${serverMsg}`
+      : hint
+    : serverMsg || (err instanceof Error && err.message) || fallback;
+  return code ? { ok: false, error, code } : { ok: false, error };
+}
+
+function invalidScheduleArgs(error: z.ZodError): ScheduleActionFailure {
+  return { ok: false, error: `Invalid arguments. ${z.prettifyError(error)}` };
+}
+
+/** An empty map means "no prompt arguments", which the API stores as null. */
+function promptArgsOrNull(
+  args: Record<string, string> | null | undefined,
+): Record<string, string> | null {
+  return args && Object.keys(args).length > 0 ? args : null;
+}
+
+/**
+ * The live schedule `scheduleId` of this agent, or a refusal. Reads the store
+ * at call time (Aj may have created it earlier in the same turn) and never
+ * calls the schedule's own API route for an id this agent does not have.
+ */
+async function findAgentSchedule(
+  agentId: string,
+  scheduleId: string,
+): Promise<ApiSchedule | ScheduleActionFailure> {
+  // Wait for the list when it is still loading (single-flight in the store).
+  await useSchedulesStore
+    .getState()
+    .ensureLoaded(agentId)
+    .catch(() => {});
+  const slice = selectAgentSchedules(agentId)(useSchedulesStore.getState());
+  const found = slice.data.find(
+    (s) => s.schedule_id === scheduleId && s.agent_id === agentId,
+  );
+  if (found) return found;
+  if (!slice.loaded) {
+    return {
+      ok: false,
+      error: `This agent's schedules could not be loaded${slice.error ? ` (${slice.error})` : ""}, so the schedule_id cannot be checked. Nothing was changed; try again.`,
+    };
+  }
+  return {
+    ok: false,
+    error: `No schedule with schedule_id "${scheduleId}" on this agent. Nothing was changed. Use a schedule_id from \`schedules\` in the page data.`,
+  };
+}
+
+/**
+ * Result of a successful create/update: the saved schedule in the page-data
+ * shape. The API does not require a value for every prompt argument, and a
+ * run leaves a placeholder that has none as literal text in the system
+ * prompt, so say which ones are missing (`checkPromptArgs`).
+ */
+function scheduleSaved(saved: ApiSchedule, checkPromptArgs: boolean) {
+  const result: { ok: true; schedule: ReturnType<typeof scheduleForAj>; warning?: string } = {
+    ok: true,
+    schedule: scheduleForAj(saved),
+  };
+  if (!checkPromptArgs) return result;
+  // Runs use the saved agent, so compare with the saved baseline, not the draft.
+  const agent = useAgentBuilderStore.getState().original;
+  if (!agent?.uses_prompt_args) return result;
+  const given = saved.prompt_args ?? {};
+  const missing = agent.prompt_arg_names.filter((n) => given[n] === undefined);
+  if (missing.length > 0) {
+    result.warning = `This agent's prompt uses the argument${missing.length === 1 ? "" : "s"} ${missing.join(", ")}, which this schedule gives no value for. On each run ${missing.length === 1 ? "that name stays" : "those names stay"} in the system prompt as literal text. Call update_schedule with prompt_args holding every name to fix it.`;
+  }
+  return result;
+}
 
 export default function AgentBuilderPage() {
   const router = useRouter();
@@ -125,8 +339,16 @@ export default function AgentBuilderPage() {
   const ensureMcpConnections = useMcpConnectionsStore((s) => s.ensureLoaded);
   const filesystems = useFilesystemsStore((s) => s.data);
   const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
+  const schedulesSlice = useSchedulesStore(selectAgentSchedules(agent_id));
+  const ensureSchedules = useSchedulesStore((s) => s.ensureLoaded);
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  // Aj asks, the user decides: `delete_schedule` only records which schedule
+  // to ask about. The confirmation below does the deleting.
+  const [scheduleDeleteRequestId, setScheduleDeleteRequestId] = useState<
+    string | null
+  >(null);
+  const [deletingSchedule, setDeletingSchedule] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [sessionOpen, setSessionOpen] = useState(false);
   const [sessionConfig, setSessionConfig] = useState<StartSessionConfig | null>(
@@ -187,6 +409,18 @@ export default function AgentBuilderPage() {
     // Allow auto-focus to happen for the next agent loaded.
     didAutoFocus.current = false;
   }, [agent_id, init]);
+
+  // Aj reads this agent's schedules from the page data below, so the page
+  // loads them itself rather than relying on the Schedules section being
+  // mounted. Both make the same call; the store's single-flight
+  // `ensureLoaded` turns them into one request.
+  const hydrated = !!form;
+  useEffect(() => {
+    if (!agent_id || !hydrated) return;
+    ensureSchedules(agent_id).catch(() => {
+      // Recorded on the slice; reported to Aj as `schedules_error`.
+    });
+  }, [agent_id, hydrated, ensureSchedules]);
 
   // Auto-focus + select the title when the form first hydrates with the
   // default name, so a newly-created agent lands ready to be renamed.
@@ -273,8 +507,9 @@ export default function AgentBuilderPage() {
   // --- Aj page hooks ------------------------------------------------------
   // Expose the current draft, a per-field set_* action for each editable
   // field on this page, and `save`. Delete is deliberately NOT exposed: it
-  // remains a user action. Hooks must run unconditionally
-  // before any early returns.
+  // remains a user action. The agent's schedules are exposed too, with
+  // actions that take effect at once (they are not part of the draft).
+  // Hooks must run unconditionally before any early returns.
   const PromptArgNamesArgs = useMemo(
     () => z.object({ names: z.array(z.string()) }),
     [],
@@ -333,8 +568,14 @@ export default function AgentBuilderPage() {
           name: f.name,
           description: f.description,
         })),
+        // Timers that run this agent. Not part of the draft.
+        schedules: schedulesSlice.data.map(scheduleForAj),
+        schedules_loading:
+          !notFound && !schedulesSlice.loaded && !schedulesSlice.error,
+        schedules_error: schedulesSlice.loaded ? null : schedulesSlice.error,
+        default_schedule_timezone: browserTimezone(),
         note:
-          "The set_* actions, edit_prompt, the tool actions and the filesystem actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools).",
+          "The set_* actions, edit_prompt, the tool actions and the filesystem actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load.",
       },
       actions: {
         set_name: {
@@ -409,6 +650,21 @@ export default function AgentBuilderPage() {
             "Detach a filesystem memory by removing its prompt snippet (tools are left attached).",
           argsSchema: z.toJSONSchema(FilesystemIdArgs),
         },
+        create_schedule: {
+          description:
+            "Create a schedule that runs this agent on a timer; each run starts a new conversation with the saved agent. Takes effect immediately: it is not part of the draft and needs no save. Without `message` the agent runs on its system prompt alone. If the agent uses prompt arguments (`draft.uses_prompt_args`, names in `draft.prompt_arg_names`), give each one a value in `prompt_args`: a name you leave out is not rejected, but its placeholder then stays in the system prompt as literal text on every run, and the result carries a `warning` naming it. For such an agent a key that is not one of its saved argument names is rejected. Returns the saved schedule as `schedule`.",
+          argsSchema: SCHEDULE_ARGS_SCHEMAS.create,
+        },
+        update_schedule: {
+          description:
+            "Change one of this agent's schedules. Only the fields you pass change. Takes effect immediately, with no save. Pass `enabled: false` to pause it or `enabled: true` to resume it. A rejected expression or timezone changes nothing. Returns the saved schedule as `schedule`.",
+          argsSchema: SCHEDULE_ARGS_SCHEMAS.update,
+        },
+        delete_schedule: {
+          description:
+            "Ask the user to delete one of this agent's schedules: opens a confirmation dialog on the page naming it. Nothing is deleted until the user confirms there, and you cannot confirm for them; read the page data again to see whether it is gone. To stop a schedule without deleting it, use update_schedule with `enabled: false`.",
+          argsSchema: SCHEDULE_ARGS_SCHEMAS.id,
+        },
         save: {
           description:
             "Save the draft to the agent, as the Save button does. The saved prompt and tools apply from the agent's next turn. Returns the fields that were saved; does nothing when there are no unsaved changes.",
@@ -416,7 +672,7 @@ export default function AgentBuilderPage() {
         },
       },
     }),
-    [agent_id, notFound, hydrating, form, toolsById, models, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems],
+    [agent_id, notFound, hydrating, form, toolsById, models, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems, schedulesSlice],
   );
 
   useDoPageAction(
@@ -541,11 +797,99 @@ export default function AgentBuilderPage() {
           if (failed) return { ok: false, error: failed };
           return { ok: true, saved: true, saved_fields: savedFields };
         }
+        // Schedule actions go to the API at once (no draft, no save) and read
+        // the live schedules store: Aj often creates a schedule and changes
+        // it in the same turn, before this handler is re-registered.
+        case "create_schedule": {
+          const parsed = CreateScheduleArgs.safeParse(args);
+          if (!parsed.success) return invalidScheduleArgs(parsed.error);
+          const expression = parsed.data.schedule_expression.trim();
+          if (!isPlausibleExpression(expression)) {
+            return { ok: false, error: SCHEDULE_EXPRESSION_ERROR };
+          }
+          // Let a list load that is still in flight land first, so its
+          // result cannot overwrite the row this create adds.
+          await useSchedulesStore
+            .getState()
+            .ensureLoaded(agent_id)
+            .catch(() => {});
+          try {
+            // Same body as the schedule dialog sends.
+            const saved = await schedulesActions.create({
+              agent_id,
+              schedule_expression: expression,
+              timezone: parsed.data.timezone?.trim() || browserTimezone(),
+              enabled: parsed.data.enabled ?? true,
+              prompt_args: promptArgsOrNull(parsed.data.prompt_args),
+              message: parsed.data.message?.trim() || null,
+            });
+            return scheduleSaved(saved, true);
+          } catch (err) {
+            return scheduleFailure(err, "Failed to create schedule");
+          }
+        }
+        case "update_schedule": {
+          const parsed = UpdateScheduleArgs.safeParse(args);
+          if (!parsed.success) return invalidScheduleArgs(parsed.error);
+          const { schedule_id, ...fields } = parsed.data;
+          const found = await findAgentSchedule(agent_id, schedule_id);
+          if ("ok" in found) return found;
+          const body: UpdateScheduleParams = {};
+          if (fields.schedule_expression !== undefined) {
+            const expression = fields.schedule_expression.trim();
+            if (!isPlausibleExpression(expression)) {
+              return { ok: false, error: SCHEDULE_EXPRESSION_ERROR };
+            }
+            body.schedule_expression = expression;
+          }
+          if (fields.timezone !== undefined) {
+            const timezone = fields.timezone.trim();
+            if (!timezone) {
+              return {
+                ok: false,
+                error: "timezone cannot be empty. Leave it out to keep the current one.",
+              };
+            }
+            body.timezone = timezone;
+          }
+          if (fields.enabled !== undefined) body.enabled = fields.enabled;
+          if (fields.message !== undefined) {
+            body.message = fields.message?.trim() || null;
+          }
+          if (fields.prompt_args !== undefined) {
+            body.prompt_args = promptArgsOrNull(fields.prompt_args);
+          }
+          if (Object.keys(body).length === 0) {
+            return {
+              ok: false,
+              error: "Nothing to change: pass at least one field besides schedule_id.",
+            };
+          }
+          try {
+            const saved = await schedulesActions.update(schedule_id, body);
+            return scheduleSaved(saved, "prompt_args" in body);
+          } catch (err) {
+            return scheduleFailure(err, "Failed to update schedule");
+          }
+        }
+        case "delete_schedule": {
+          const parsed = ScheduleIdArgs.safeParse(args);
+          if (!parsed.success) return invalidScheduleArgs(parsed.error);
+          const found = await findAgentSchedule(agent_id, parsed.data.schedule_id);
+          if ("ok" in found) return found;
+          // Deleting is the user's decision: only open the confirmation.
+          setScheduleDeleteRequestId(found.schedule_id);
+          return {
+            ok: true,
+            status: "awaiting_user_confirmation",
+            note: "A confirmation dialog is open. The schedule has not been deleted; the user must confirm.",
+          };
+        }
         default:
           return { ok: false, error: `unknown action: ${key}` };
       }
     },
-    [form, setField, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, filesystems, defaultTools],
+    [agent_id, form, setField, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, filesystems, defaultTools],
   );
 
   if (notFound) {
@@ -588,6 +932,28 @@ export default function AgentBuilderPage() {
       router.replace("/app/agents");
     } catch {
       setDeleting(false);
+    }
+  }
+
+  // The schedule Aj asked to delete, read live so the dialog closes by itself
+  // if it is deleted some other way while the question is open.
+  const scheduleToDelete = scheduleDeleteRequestId
+    ? (schedulesSlice.data.find(
+        (s) => s.schedule_id === scheduleDeleteRequestId,
+      ) ?? null)
+    : null;
+
+  async function onConfirmScheduleDelete() {
+    if (!scheduleToDelete) return;
+    setDeletingSchedule(true);
+    try {
+      await schedulesActions.remove(scheduleToDelete.schedule_id);
+      toast.success(`Deleted ${scheduleTitle(scheduleToDelete)}`);
+      setScheduleDeleteRequestId(null);
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Failed to delete schedule"));
+    } finally {
+      setDeletingSchedule(false);
     }
   }
 
@@ -1134,6 +1500,19 @@ export default function AgentBuilderPage() {
         loadingLabel="Deleting"
         loading={deleting}
         onConfirm={onDelete}
+      />
+
+      <ConfirmDialog
+        open={!!scheduleToDelete}
+        onOpenChange={(next) => {
+          if (!next) setScheduleDeleteRequestId(null);
+        }}
+        title={`Delete ${scheduleToDelete ? scheduleTitle(scheduleToDelete) : "schedule"}?`}
+        description="Aj asked to delete this schedule. It stops firing immediately. Contexts it already created are kept."
+        confirmLabel="Delete"
+        loadingLabel="Deleting"
+        loading={deletingSchedule}
+        onConfirm={onConfirmScheduleDelete}
       />
 
       <StartSessionDialog

@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, renderHook, screen } from "@testing-library/react";
 import {
+  ADD_TOOL_TAB_IDS,
   ToolPickerList,
   toggleAllAttached,
+  toolsForTab,
+  useAddToolPickerData,
 } from "@/components/blocks/add-tool-picker-shared";
 import type { DefaultToolCategory } from "@/lib/constants/default-tool-categories";
+import { useDefaultToolsStore } from "@/lib/stores/default-tools-store";
 import type { ApiDefaultTool } from "@/types/api";
 
 function defaultTool(tool_id: string, category: string): ApiDefaultTool {
@@ -71,5 +75,40 @@ describe("ToolPickerList add all", () => {
     expect(screen.getByText("0 of 1 added")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add all" }));
     expect(onChange).toHaveBeenCalledWith(["get_sheet_values"]);
+  });
+});
+
+describe("useAddToolPickerData with a category the picker does not list", () => {
+  afterEach(() => {
+    useDefaultToolsStore.getState().reset();
+  });
+
+  // What an API that has not dropped the Events and Memory tools yet (or one
+  // that has gained a category this build does not know) returns.
+  const FROM_API = [
+    defaultTool("get_time", "Utility"),
+    defaultTool("pass_event", "Events"),
+    defaultTool("read_memory", "Memory"),
+    defaultTool("open_memory_window", "Memory"),
+    defaultTool("brand_new_tool", "Brand New"),
+    defaultTool("list_folder", "Filesystem"),
+  ];
+
+  it("has no tab for it and leaves its tools out, without failing", () => {
+    useDefaultToolsStore.setState({ data: FROM_API, loaded: true });
+
+    const { result } = renderHook(() => useAddToolPickerData());
+    const { defaultByCategory, customPickerTools } = result.current;
+
+    const tabs: readonly string[] = ADD_TOOL_TAB_IDS;
+    expect(tabs).not.toContain("Events");
+    expect(tabs).not.toContain("Memory");
+    expect(tabs).not.toContain("Brand New");
+
+    expect([...defaultByCategory.keys()]).toEqual(ADD_TOOL_TAB_IDS.slice(1));
+    const offered = ADD_TOOL_TAB_IDS.flatMap((tabId) =>
+      toolsForTab(tabId, customPickerTools, defaultByCategory).map((t) => t.tool_id)
+    );
+    expect(offered).toEqual(["get_time", "list_folder"]);
   });
 });

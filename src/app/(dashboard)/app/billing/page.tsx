@@ -6,6 +6,7 @@ import { z } from "zod";
 import { toast } from "sonner";
 import { useDoPageAction, useGetPageData } from "@ajentify/chat";
 import { PageHeader } from "@/components/blocks/page-header";
+import { ConfirmDialog } from "@/components/blocks/confirm-dialog";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { orgApi } from "@/lib/api/organization";
 import {
@@ -15,6 +16,7 @@ import {
   type SetAutoTopupParams,
 } from "@/lib/api/billing";
 import { getErrorMessage } from "@/lib/api/errors";
+import { formatCurrency } from "@/lib/utils";
 import type {
   ApiBilling,
   ApiOrganization,
@@ -58,6 +60,12 @@ export default function BillingPage() {
   // navigates away); non-redirect actions reset it in `finally`.
   const [pending, setPending] = useState<string | null>(null);
   const [cancelAt, setCancelAt] = useState<number | null>(null);
+
+  // Aj asks, the user decides: `cancel_plan` and `set_auto_topup` only open
+  // these confirmations. Nothing is sent until the user confirms.
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const [autoTopupRequest, setAutoTopupRequest] =
+    useState<SetAutoTopupParams | null>(null);
 
   const billing = org?.billing ?? null;
 
@@ -285,7 +293,7 @@ export default function BillingPage() {
             description: t.description ?? null,
             created_at: t.created_at,
           })),
-          note: "Money is USD dollars. Never expose stripe ids or secrets.",
+          note: "Money is USD dollars. Never expose stripe ids or secrets. cancel_plan and set_auto_topup only open a confirmation dialog: nothing changes until the user confirms there.",
         },
         actions: {
           start_plan: {
@@ -313,7 +321,7 @@ export default function BillingPage() {
           },
           cancel_plan: {
             description:
-              "Cancel the plan at the end of the current billing period.",
+              "Ask the user to cancel the plan at the end of the current billing period: opens a confirmation dialog. Nothing is cancelled until the user confirms.",
             argsSchema: {
               type: "object",
               properties: {},
@@ -322,7 +330,7 @@ export default function BillingPage() {
           },
           set_auto_topup: {
             description:
-              "Configure auto top-up (enable/disable, threshold, amount).",
+              "Ask the user to turn auto top-up on (threshold and amount required, both above 0) or off: opens a confirmation dialog showing the settings. Nothing is saved until the user confirms; turning it on authorizes automatic card charges.",
             argsSchema: z.toJSONSchema(SetAutoTopupArgs),
           },
         },
@@ -345,13 +353,51 @@ export default function BillingPage() {
         case "open_billing_portal":
           await handleOpenPortal();
           return { ok: true };
-        case "cancel_plan":
-          await handleCancel();
-          return { ok: true };
+        case "cancel_plan": {
+          // Same condition as the page's own "Cancel plan" button.
+          if (
+            billing?.subscription_status !== "active" ||
+            (cancelAt ?? billing?.subscription_cancel_at)
+          ) {
+            return { ok: false, error: "There is no active plan to cancel." };
+          }
+          setCancelRequested(true);
+          return {
+            ok: true,
+            status: "awaiting_user_confirmation",
+            note: "A confirmation dialog is open. The plan has not been cancelled; the user must confirm.",
+          };
+        }
         case "set_auto_topup": {
           const parsed = SetAutoTopupArgs.parse(args);
-          await handleSaveAutoTopup(parsed);
-          return { ok: true };
+          const status = billing?.subscription_status;
+          if (status !== "active" && status !== "past_due" && status !== "incomplete") {
+            return { ok: false, error: "Auto top-up needs an active plan." };
+          }
+          let request: SetAutoTopupParams = { enabled: false };
+          if (parsed.enabled) {
+            const { threshold, amount } = parsed;
+            if (
+              threshold === undefined ||
+              amount === undefined ||
+              !Number.isFinite(threshold) ||
+              !Number.isFinite(amount) ||
+              threshold <= 0 ||
+              amount <= 0
+            ) {
+              return {
+                ok: false,
+                error: "Turning auto top-up on needs a threshold and an amount, both above 0.",
+              };
+            }
+            request = { enabled: true, threshold, amount };
+          }
+          setAutoTopupRequest(request);
+          return {
+            ok: true,
+            status: "awaiting_user_confirmation",
+            note: "A confirmation dialog is open. Nothing has been saved; the user must confirm.",
+          };
         }
         default:
           return { ok: false, error: `unknown action: ${key}` };
@@ -361,8 +407,8 @@ export default function BillingPage() {
       handleStartPlan,
       handleTopup,
       handleOpenPortal,
-      handleCancel,
-      handleSaveAutoTopup,
+      billing,
+      cancelAt,
       AddFundsArgs,
       SetAutoTopupArgs,
     ]
@@ -455,6 +501,9 @@ export default function BillingPage() {
 
           {subscribed && (
             <AutoTopupCard
+              // The card keeps its own form state; remount it when the saved
+              // settings change so it shows what was just confirmed.
+              key={`${billing.auto_topup?.enabled}:${billing.auto_topup?.threshold}:${billing.auto_topup?.amount}`}
               autoTopup={billing.auto_topup}
               onSave={handleSaveAutoTopup}
               saving={pending === "autotopup"}
@@ -470,6 +519,51 @@ export default function BillingPage() {
           />
         </>
       )}
+
+      <ConfirmDialog
+        open={cancelRequested}
+        onOpenChange={setCancelRequested}
+        title="Cancel your plan?"
+        description="Aj asked to cancel your plan. It stays active until the end of the current billing period, then ends. You can resubscribe any time."
+        confirmLabel="Cancel plan"
+        cancelLabel="Keep plan"
+        confirmVariant="destructive"
+        loading={pending === "cancel"}
+        loadingLabel="Canceling…"
+        onConfirm={async () => {
+          await handleCancel();
+          setCancelRequested(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={autoTopupRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setAutoTopupRequest(null);
+        }}
+        title={
+          autoTopupRequest?.enabled
+            ? "Turn on auto top-up?"
+            : "Turn off auto top-up?"
+        }
+        description={
+          autoTopupRequest?.enabled
+            ? `Aj asked to turn on auto top-up. By confirming, you authorize Ajentify to automatically charge your saved card ${formatCurrency(
+                autoTopupRequest.amount ?? 0
+              )} whenever your balance falls below ${formatCurrency(
+                autoTopupRequest.threshold ?? 0
+              )}, until you turn this off.`
+            : "Aj asked to turn off auto top-up. Your balance will no longer be topped up automatically."
+        }
+        confirmLabel={autoTopupRequest?.enabled ? "Authorize and turn on" : "Turn off"}
+        confirmVariant="solid"
+        loading={pending === "autotopup"}
+        loadingLabel="Saving…"
+        onConfirm={async () => {
+          if (autoTopupRequest) await handleSaveAutoTopup(autoTopupRequest);
+          setAutoTopupRequest(null);
+        }}
+      />
     </div>
   );
 }

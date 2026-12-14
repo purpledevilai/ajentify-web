@@ -28,6 +28,17 @@ describe("default tool categories", () => {
     }
   });
 
+  it("has no entry or copy for the removed Events and Memory tools", () => {
+    const categories: readonly string[] = DEFAULT_TOOL_CATEGORY_ORDER;
+    expect(categories).not.toContain("Events");
+    expect(categories).not.toContain("Memory");
+    expect(TOOL_CATEGORY_COPY).not.toHaveProperty("Events");
+    expect(TOOL_CATEGORY_COPY).not.toHaveProperty("Memory");
+    expect(JSON.stringify(TOOL_CATEGORY_COPY)).not.toMatch(
+      /pass_event|\b(append|read|write|delete)_memory\b|view_memory_shape|open_memory_window/
+    );
+  });
+
   it.each(INTEGRATION_BACKED)(
     "%s copy points at the Integrations page, the integration id and its access",
     (category) => {

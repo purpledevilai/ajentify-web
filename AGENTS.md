@@ -197,8 +197,6 @@ Nothing about the CLI requires this layout — paths in `*_file` fields can poin
 An agent can reference these tool IDs in its `tools` list without declaring them in this manifest. Use them whenever you can — they're maintained centrally and come with auth integrations already wired up.
 
 - **Utility:** `get_time`, `think`
-- **Events:** `pass_event`
-- **Memory:** `append_memory`, `read_memory`, `write_memory`, `delete_memory`, `view_memory_shape`, `open_memory_window`
 - **Web Search:** `web_search`, `view_url`
 - **Data Window:** `open_data_window`
 - **Gmail:** `list_emails`, `get_email`, `send_email`, `set_email_read_status`, `create_draft`, `list_drafts`, `get_draft`, `update_draft`, `send_draft`, `delete_draft`, `list_labels`, `create_label`, `delete_label`, `modify_email_labels`, `archive_email`, `trash_email`, `untrash_email`, `delete_email`

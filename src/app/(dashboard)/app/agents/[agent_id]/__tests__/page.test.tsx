@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
-import type { ApiAgent } from "@/types/api";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ApiAgent, ApiDefaultTool, ApiSchedule } from "@/types/api";
 
 // --- next/navigation -------------------------------------------------------
 const router = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() };
@@ -39,9 +39,19 @@ vi.mock("@ajentify/chat", async (importOriginal) => {
 vi.mock("@/components/blocks/agent-filesystems-section", () => ({
   AgentFilesystemsSection: () => null,
 }));
-vi.mock("@/components/blocks/agent-schedules-section", () => ({
-  AgentSchedulesSection: () => null,
-}));
+// The Schedules section is null too, except in the one test that switches the
+// real one on to check that it and the page share a single list request.
+const schedulesSection = vi.hoisted(() => ({ real: false }));
+vi.mock("@/components/blocks/agent-schedules-section", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/blocks/agent-schedules-section")>();
+  return {
+    AgentSchedulesSection: (props: import("@/components/blocks/agent-schedules-section").AgentSchedulesSectionProps) =>
+      schedulesSection.real ? <actual.AgentSchedulesSection {...props} /> : null,
+  };
+});
+// jsdom has no matchMedia; the real section's schedule dialog uses it for layout.
+vi.mock("@/lib/hooks/use-media-query", () => ({ useIsMobile: () => false }));
 vi.mock("@/components/blocks/agent-phone-number-section", () => ({
   AgentPhoneNumberSection: () => null,
 }));
@@ -61,13 +71,18 @@ vi.mock("@/components/blocks/realtime-voice-selector", () => ({
 
 // --- API (the real stores sit on top of this) --------------------------------
 const listAgents = vi.fn();
+const updateAgent = vi.fn();
 vi.mock("@/lib/api/agents", () => ({
-  agentsApi: { list: (...a: unknown[]) => listAgents(...a) },
+  agentsApi: {
+    list: (...a: unknown[]) => listAgents(...a),
+    update: (...a: unknown[]) => updateAgent(...a),
+  },
 }));
+const listDefaultTools = vi.fn();
 vi.mock("@/lib/api/tools", () => ({
   toolsApi: {
     list: async () => ({ tools: [] }),
-    listDefault: async () => ({ tools: [] }),
+    listDefault: (...a: unknown[]) => listDefaultTools(...a),
   },
 }));
 vi.mock("@/lib/api/parameter-definitions", () => ({
@@ -82,12 +97,27 @@ vi.mock("@/lib/api/mcp-connections", () => ({
 vi.mock("@/lib/api/filesystems", () => ({
   filesystemsApi: { list: async () => ({ filesystems: [] }) },
 }));
+// The real schedules store and its actions sit on this.
+const listSchedules = vi.fn();
+const createSchedule = vi.fn();
+const updateSchedule = vi.fn();
+const deleteSchedule = vi.fn();
+vi.mock("@/lib/api/schedules", () => ({
+  schedulesApi: {
+    list: (...a: unknown[]) => listSchedules(...a),
+    create: (...a: unknown[]) => createSchedule(...a),
+    update: (...a: unknown[]) => updateSchedule(...a),
+    delete: (...a: unknown[]) => deleteSchedule(...a),
+  },
+}));
 
 import { EDITS_SCHEMA } from "@ajentify/chat";
 import AgentBuilderPage from "../page";
 import { useAgentBuilderStore } from "@/lib/stores/agent-builder-store";
 import { useAgentsStore } from "@/lib/stores/agents-store";
+import { useDefaultToolsStore } from "@/lib/stores/default-tools-store";
 import { useOrgStore } from "@/lib/stores/org-store";
+import { useSchedulesStore } from "@/lib/stores/schedules-store";
 
 const PROMPT = [
   "You are a support bot for Acme.",
@@ -141,10 +171,95 @@ beforeEach(() => {
   page.getData = null;
   page.doAction = null;
   listAgents.mockReset();
+  updateAgent.mockReset();
+  listDefaultTools.mockReset();
+  listSchedules.mockReset();
+  createSchedule.mockReset();
+  updateSchedule.mockReset();
+  deleteSchedule.mockReset();
+  schedulesSection.real = false;
   useAgentsStore.getState().reset();
+  useDefaultToolsStore.getState().reset();
   useAgentBuilderStore.getState().reset();
+  useSchedulesStore.getState().reset();
   useOrgStore.setState({ activeOrgId: "o1" });
   listAgents.mockResolvedValue({ agents: [SUPPORT] });
+  listDefaultTools.mockResolvedValue({ tools: [] });
+  listSchedules.mockResolvedValue({ schedules: [] });
+});
+
+describe("/app/agents/[id] — an attached tool id the dashboard cannot resolve", () => {
+  const builtIn = (tool_id: string, category: string): ApiDefaultTool => ({
+    tool_id,
+    name: tool_id,
+    description: `Does ${tool_id}.`,
+    parameters: { type: "object", properties: {} },
+    category,
+  });
+  // An agent saved while the Events and Memory built-in tools still existed.
+  const WITH_REMOVED_TOOLS: ApiAgent = {
+    ...SUPPORT,
+    tools: ["get_time", "pass_event", "open_memory_window"],
+  };
+  const draftTools = () => useAgentBuilderStore.getState().form?.tools;
+
+  it("opens the agent and shows the id as an unknown placeholder", async () => {
+    listAgents.mockResolvedValue({ agents: [WITH_REMOVED_TOOLS] });
+    listDefaultTools.mockResolvedValue({ tools: [builtIn("get_time", "Utility")] });
+
+    await renderPage();
+
+    expect(await screen.findByText("get_time")).toBeInTheDocument();
+    expect(screen.getByText("unknown (pass_eve…)")).toBeInTheDocument();
+    expect(screen.getByText("unknown (open_mem…)")).toBeInTheDocument();
+    expect(screen.getAllByText("Built-in")).toHaveLength(1);
+
+    // Nothing is dropped behind the user's back.
+    expect(draftTools()).toEqual(["get_time", "pass_event", "open_memory_window"]);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+
+    // Aj is told the same thing through get_page_data.
+    expect(page.getData!().data.attached_tools).toEqual([
+      { tool_id: "get_time", name: "get_time", source: "default", description: "Does get_time." },
+      { tool_id: "pass_event", name: null, source: "unknown" },
+      { tool_id: "open_memory_window", name: null, source: "unknown" },
+    ]);
+  });
+
+  it("lets the user detach the unknown tool", async () => {
+    listAgents.mockResolvedValue({ agents: [WITH_REMOVED_TOOLS] });
+    listDefaultTools.mockResolvedValue({ tools: [builtIn("get_time", "Utility")] });
+    await renderPage();
+    await screen.findByText("unknown (pass_eve…)");
+
+    // One "Remove tool" button per attached tool, in the order of the list.
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove tool" })[1]);
+
+    expect(draftTools()).toEqual(["get_time", "open_memory_window"]);
+    await waitFor(() => expect(screen.queryByText("unknown (pass_eve…)")).not.toBeInTheDocument());
+    expect(screen.getByText("unknown (open_mem…)")).toBeInTheDocument();
+
+    expect(await doPageAction("remove_tool", { tool_id: "open_memory_window" })).toEqual({ ok: true });
+    expect(draftTools()).toEqual(["get_time"]);
+  });
+
+  it("shows the tool as a normal built-in for as long as the API still returns it", async () => {
+    listAgents.mockResolvedValue({ agents: [WITH_REMOVED_TOOLS] });
+    listDefaultTools.mockResolvedValue({
+      tools: [
+        builtIn("get_time", "Utility"),
+        builtIn("pass_event", "Events"),
+        builtIn("open_memory_window", "Memory"),
+      ],
+    });
+
+    await renderPage();
+
+    expect(await screen.findByText("pass_event")).toBeInTheDocument();
+    expect(screen.getByText("open_memory_window")).toBeInTheDocument();
+    expect(screen.getAllByText("Built-in")).toHaveLength(3);
+    expect(screen.queryByText(/^unknown \(/)).not.toBeInTheDocument();
+  });
 });
 
 describe("/app/agents/[id] — Aj's edit_prompt page action", () => {
@@ -277,5 +392,632 @@ describe("/app/agents/[id] — Aj's edit_prompt page action", () => {
 
     expect(await doPageAction("set_prompt", { value: "Brand new prompt." })).toEqual({ ok: true });
     expect(draftPrompt()).toBe("Brand new prompt.");
+  });
+});
+
+describe("/app/agents/[id] — Aj's save page action", () => {
+  it("saves the draft and reports which fields were saved", async () => {
+    updateAgent.mockImplementation(async (_id: string, patch: Partial<ApiAgent>) => ({
+      ...SUPPORT,
+      ...patch,
+    }));
+    await renderPage();
+
+    // Same handler for both calls, as when Aj edits and saves in one turn.
+    const handler = page.doAction!;
+    await handler("set_name", { value: "Helpdesk bot" });
+    await handler("edit_prompt", {
+      edits: [{ operation: "replace", target: "Tone: formal.", content: "Tone: friendly." }],
+    });
+    const result = await handler("save", {});
+
+    expect(result).toEqual({
+      ok: true,
+      saved: true,
+      saved_fields: ["agent_name", "prompt"],
+    });
+    expect(updateAgent).toHaveBeenCalledTimes(1);
+    expect(updateAgent).toHaveBeenCalledWith("a_support", {
+      agent_name: "Helpdesk bot",
+      prompt: PROMPT.replace("Tone: formal.", "Tone: friendly."),
+    });
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+    await waitFor(() => expect(page.getData!().data.is_dirty).toBe(false));
+  });
+
+  it("does nothing when there is nothing to save", async () => {
+    await renderPage();
+
+    expect(await doPageAction("save", {})).toMatchObject({ ok: true, saved: false });
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed save and keeps the draft", async () => {
+    updateAgent.mockRejectedValue(new Error("boom"));
+    await renderPage();
+
+    await doPageAction("set_name", { value: "Helpdesk bot" });
+    const result = await doPageAction("save", {});
+
+    expect(result).toMatchObject({ ok: false });
+    expect((result as { error: string }).error).toBeTruthy();
+    expect(useAgentBuilderStore.getState().form?.agent_name).toBe("Helpdesk bot");
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(true);
+  });
+
+  it("offers save and tells Aj the edits are a draft until then", async () => {
+    await renderPage();
+
+    const { data, actions } = page.getData!();
+    expect(actions.save).toBeDefined();
+    expect(actions).not.toHaveProperty("delete");
+    expect(String(data.note)).toContain("call save to store it");
+  });
+});
+
+describe("/app/agents/[id] — Aj's schedule page actions", () => {
+  function schedule(over: Partial<ApiSchedule> = {}): ApiSchedule {
+    return {
+      schedule_id: "s_digest",
+      org_id: "o1",
+      agent_id: "a_support",
+      name: null,
+      schedule_expression: "cron(0 9 * * ? *)",
+      timezone: "Australia/Melbourne",
+      enabled: true,
+      prompt_args: null,
+      message: "Prepare today's digest.",
+      created_by: "u_keanu",
+      client_id: "c_digest",
+      created_at: 1,
+      updated_at: 1,
+      run_count: 0,
+      last_run_at: null,
+      last_context_id: null,
+      last_status: null,
+      last_error: null,
+      ...over,
+    };
+  }
+  /** `schedule()` as the page shows it to Aj. */
+  const DIGEST_FOR_AJ = {
+    schedule_id: "s_digest",
+    name: null,
+    schedule_expression: "cron(0 9 * * ? *)",
+    description: "Daily at 09:00 (Australia/Melbourne)",
+    timezone: "Australia/Melbourne",
+    enabled: true,
+    message: "Prepare today's digest.",
+    prompt_args: null,
+    run_count: 0,
+    last_run_at: null,
+    last_status: null,
+    last_error: null,
+    last_context_id: null,
+  };
+  /** The browser timezone these tests run in: never UTC (the API's own
+   *  default), so a body that carries it can only have got it from the page. */
+  const BROWSER_TZ = "Pacific/Auckland";
+
+  type ForAj = typeof DIGEST_FOR_AJ;
+  const schedulesForAj = () => page.getData!().data.schedules as ForAj[];
+  const storedSchedules = () => useSchedulesStore.getState().byAgent.a_support?.data ?? [];
+  /** The server's answer to a create: the body it was sent, as a new row. */
+  const serverCreates = (schedule_id: string) =>
+    createSchedule.mockImplementation(async (body: Partial<ApiSchedule>) =>
+      schedule({ message: null, ...body, schedule_id }),
+    );
+  /** The server's answer to an update: the stored row with the patch applied. */
+  const serverUpdates = () =>
+    updateSchedule.mockImplementation(async (id: string, patch: Partial<ApiSchedule>) => ({
+      ...storedSchedules().find((s) => s.schedule_id === id)!,
+      ...patch,
+    }));
+  async function renderWithSchedules(rows: ApiSchedule[]) {
+    listSchedules.mockResolvedValue({ schedules: rows });
+    await renderPage();
+    await waitFor(() => expect(page.getData!().data.schedules_loading).toBe(false));
+  }
+
+  beforeEach(() => {
+    const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (
+      this: Intl.DateTimeFormat,
+    ) {
+      return { ...real.call(this), timeZone: BROWSER_TZ };
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows Aj this agent's schedules, without the ids it has no use for", async () => {
+    await renderWithSchedules([
+      schedule(),
+      schedule({
+        schedule_id: "s_hourly",
+        name: "Hourly check",
+        schedule_expression: "rate(1 hour)",
+        timezone: "UTC",
+        enabled: false,
+        message: null,
+        prompt_args: { ARG_TOPIC: "AI news" },
+        run_count: 7,
+        last_run_at: 1765000000,
+        last_context_id: "ctx_9",
+        last_status: "error",
+        last_error: "Organization is out of balance",
+      }),
+    ]);
+
+    const { data } = page.getData!();
+    expect(data.schedules).toEqual([
+      DIGEST_FOR_AJ,
+      {
+        schedule_id: "s_hourly",
+        name: "Hourly check",
+        schedule_expression: "rate(1 hour)",
+        description: "Every hour",
+        timezone: "UTC",
+        enabled: false,
+        message: null,
+        prompt_args: { ARG_TOPIC: "AI news" },
+        run_count: 7,
+        last_run_at: 1765000000,
+        last_status: "error",
+        last_error: "Organization is out of balance",
+        last_context_id: "ctx_9",
+      },
+    ]);
+    expect(data.schedules_error).toBeNull();
+    expect(data.default_schedule_timezone).toBe(BROWSER_TZ);
+    // What Aj receives is this as JSON: nothing of the creator, client or org.
+    const sent = JSON.stringify(data.schedules);
+    expect(sent).not.toMatch(/created_by|client_id|org_id|u_keanu|c_digest/);
+    // The page asked for this agent's schedules itself, once.
+    expect(listSchedules).toHaveBeenCalledTimes(1);
+    expect(listSchedules).toHaveBeenCalledWith("a_support");
+  });
+
+  it("tells Aj while the list is loading, and when it failed to load", async () => {
+    let fail!: (e: Error) => void;
+    listSchedules.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    await renderPage();
+
+    await waitFor(() => expect(listSchedules).toHaveBeenCalledTimes(1));
+    expect(page.getData!().data).toMatchObject({
+      schedules: [],
+      schedules_loading: true,
+      schedules_error: null,
+    });
+
+    fail(new Error("Network down"));
+    await waitFor(() => expect(page.getData!().data.schedules_error).toBe("Network down"));
+    expect(page.getData!().data).toMatchObject({ schedules: [], schedules_loading: false });
+
+    // An id cannot be checked against a list that never arrived.
+    listSchedules.mockRejectedValue(new Error("Network down"));
+    const result = (await doPageAction("update_schedule", {
+      schedule_id: "s_digest",
+      enabled: false,
+    })) as { ok: boolean; error: string };
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("could not be loaded");
+    expect(updateSchedule).not.toHaveBeenCalled();
+  });
+
+  it("shares one list request with the Schedules section, which shows what Aj creates", async () => {
+    schedulesSection.real = true;
+    serverCreates("s_new");
+    await renderWithSchedules([schedule()]);
+
+    expect(await screen.findByTestId("schedule-row-s_digest")).toBeInTheDocument();
+    expect(listSchedules).toHaveBeenCalledTimes(1);
+
+    await doPageAction("create_schedule", { schedule_expression: "rate(2 hours)" });
+
+    const row = await screen.findByTestId("schedule-row-s_new");
+    expect(within(row).getByText("Every 2 hours")).toBeInTheDocument();
+    expect(listSchedules).toHaveBeenCalledTimes(1);
+  });
+
+  it("teaches Aj the expression syntax and that schedules are not part of the draft", async () => {
+    await renderPage();
+
+    const { data, actions } = page.getData!();
+    const create = JSON.parse(JSON.stringify(actions.create_schedule.argsSchema));
+    expect(create.required).toEqual(["schedule_expression"]);
+    expect(create.additionalProperties).toBe(false);
+    expect(Object.keys(create.properties)).toEqual([
+      "schedule_expression",
+      "timezone",
+      "message",
+      "prompt_args",
+      "enabled",
+    ]);
+    const syntax: string = create.properties.schedule_expression.description;
+    for (const taught of [
+      "rate(2 hours)",
+      "cron(0 9 ? * MON-FRI *)",
+      "at(2026-11-05T09:00:00)",
+      "six-field EventBridge",
+      "in the schedule's `timezone`",
+    ]) {
+      expect(syntax).toContain(taught);
+    }
+    expect(create.properties.timezone.description).toContain("default_schedule_timezone");
+    expect(create.properties.message.description).toContain("system prompt alone");
+    expect(actions.create_schedule.description).toContain("literal text");
+
+    const update = JSON.parse(JSON.stringify(actions.update_schedule.argsSchema));
+    expect(update.required).toEqual(["schedule_id"]);
+    expect(Object.keys(update.properties)).toEqual([
+      "schedule_id",
+      "schedule_expression",
+      "timezone",
+      "message",
+      "prompt_args",
+      "enabled",
+    ]);
+    expect(update.properties.schedule_expression.description).toContain("cron(0 9 ? * MON-FRI *)");
+
+    const del = JSON.parse(JSON.stringify(actions.delete_schedule.argsSchema));
+    expect(del.required).toEqual(["schedule_id"]);
+    expect(actions.delete_schedule.description).toContain("confirmation dialog");
+    expect(actions).not.toHaveProperty("run_schedule");
+
+    const note = String(data.note);
+    expect(note).toContain("create_schedule and update_schedule take effect immediately");
+    expect(note).toContain("need no save");
+    expect(note).toContain("call save to store it");
+  });
+
+  it("creates a schedule at once, in the browser's timezone when none is given", async () => {
+    serverCreates("s_new");
+    await renderWithSchedules([schedule()]);
+
+    const result = await doPageAction("create_schedule", {
+      schedule_expression: " cron(0 9 ? * MON-FRI *) ",
+      message: "Check the support inbox.",
+    });
+
+    expect(createSchedule).toHaveBeenCalledTimes(1);
+    expect(createSchedule).toHaveBeenCalledWith({
+      agent_id: "a_support",
+      schedule_expression: "cron(0 9 ? * MON-FRI *)",
+      timezone: BROWSER_TZ,
+      enabled: true,
+      prompt_args: null,
+      message: "Check the support inbox.",
+    });
+    const created = {
+      ...DIGEST_FOR_AJ,
+      schedule_id: "s_new",
+      schedule_expression: "cron(0 9 ? * MON-FRI *)",
+      description: "cron(0 9 ? * MON-FRI *)",
+      timezone: BROWSER_TZ,
+      message: "Check the support inbox.",
+    };
+    expect(result).toEqual({ ok: true, schedule: created });
+    await waitFor(() => expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ, created]));
+
+    // Not a draft change, and nothing for `save` to do.
+    expect(page.getData!().data.is_dirty).toBe(false);
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+
+  it("passes every argument through, and warns about a prompt argument left without a value", async () => {
+    listAgents.mockResolvedValue({
+      agents: [{ ...SUPPORT, uses_prompt_args: true, prompt_arg_names: ["ARG_TOPIC", "ARG_TONE"] }],
+    });
+    serverCreates("s_new");
+    await renderWithSchedules([]);
+
+    const result = (await doPageAction("create_schedule", {
+      schedule_expression: "at(2026-11-05T09:00:00)",
+      timezone: "Europe/Paris",
+      prompt_args: { ARG_TOPIC: "AI news" },
+      enabled: false,
+    })) as { ok: boolean; schedule: ForAj; warning?: string };
+
+    expect(createSchedule).toHaveBeenCalledWith({
+      agent_id: "a_support",
+      schedule_expression: "at(2026-11-05T09:00:00)",
+      timezone: "Europe/Paris",
+      enabled: false,
+      prompt_args: { ARG_TOPIC: "AI news" },
+      message: null,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.schedule).toMatchObject({
+      schedule_id: "s_new",
+      description: "At 2026-11-05 09:00 (Europe/Paris)",
+      enabled: false,
+      prompt_args: { ARG_TOPIC: "AI news" },
+    });
+    expect(result.warning).toContain("ARG_TONE");
+    expect(result.warning).not.toContain("ARG_TOPIC");
+
+    // Giving every name a value leaves nothing to warn about.
+    serverUpdates();
+    const fixed = (await doPageAction("update_schedule", {
+      schedule_id: "s_new",
+      prompt_args: { ARG_TOPIC: "AI news", ARG_TONE: "dry" },
+    })) as { ok: boolean; warning?: string };
+    expect(fixed.ok).toBe(true);
+    expect(fixed).not.toHaveProperty("warning");
+  });
+
+  it("hands a server rejection back to Aj and adds nothing", async () => {
+    createSchedule.mockRejectedValue({
+      status: 400,
+      body: {
+        error: "Invalid schedule expression: cron needs 6 fields (minutes hours day-of-month month day-of-week year), got 5",
+        code: "invalid_schedule_expression",
+      },
+    });
+    await renderWithSchedules([schedule()]);
+
+    const result = (await doPageAction("create_schedule", {
+      schedule_expression: "cron(0 9 * * MON-FRI)",
+    })) as { ok: boolean; error: string; code?: string };
+
+    expect(createSchedule).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe("invalid_schedule_expression");
+    expect(result.error).toContain("That schedule expression isn't valid.");
+    expect(result.error).toContain("cron needs 6 fields");
+    expect(result).not.toHaveProperty("schedule");
+    expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
+    expect(storedSchedules()).toHaveLength(1);
+
+    // The other codes the schedule dialog knows, and an error with no code.
+    createSchedule.mockRejectedValue({
+      status: 400,
+      body: { error: "Unknown timezone Mars/Olympus", code: "invalid_timezone" },
+    });
+    expect(
+      await doPageAction("create_schedule", { schedule_expression: "rate(2 hours)", timezone: "Mars/Olympus" }),
+    ).toEqual({
+      ok: false,
+      code: "invalid_timezone",
+      error:
+        "That timezone isn't recognised. Use an IANA name such as Australia/Melbourne. Server message: Unknown timezone Mars/Olympus",
+    });
+    createSchedule.mockRejectedValue({
+      status: 400,
+      body: {
+        error: "Unknown prompt_args for this agent: ARG_X (expected: none)",
+        code: "invalid_prompt_args",
+      },
+    });
+    const badArgs = (await doPageAction("create_schedule", {
+      schedule_expression: "rate(2 hours)",
+      prompt_args: { ARG_X: "1" },
+    })) as { ok: boolean; error: string; code?: string };
+    expect(badArgs).toMatchObject({ ok: false, code: "invalid_prompt_args" });
+    expect(badArgs.error).toContain("The prompt arguments don't match what this agent expects.");
+    expect(badArgs.error).toContain("Unknown prompt_args for this agent: ARG_X");
+    createSchedule.mockRejectedValue({ status: 403, body: { error: "Agent does not belong to user's orgs" } });
+    expect(await doPageAction("create_schedule", { schedule_expression: "rate(2 hours)" })).toEqual({
+      ok: false,
+      error: "Agent does not belong to user's orgs",
+    });
+    expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
+  });
+
+  it("refuses arguments it cannot use without calling the API", async () => {
+    await renderWithSchedules([schedule()]);
+
+    const notAnExpression = (await doPageAction("create_schedule", {
+      schedule_expression: "every weekday at 9am",
+    })) as { ok: boolean; error: string };
+    expect(notAnExpression.ok).toBe(false);
+    expect(notAnExpression.error).toContain("rate(2 hours)");
+
+    expect(await doPageAction("create_schedule", {})).toMatchObject({ ok: false });
+    const unknownKey = (await doPageAction("create_schedule", {
+      schedule_expression: "rate(2 hours)",
+      run_now: true,
+    })) as { ok: boolean; error: string };
+    expect(unknownKey.ok).toBe(false);
+    expect(unknownKey.error).toContain("run_now");
+
+    expect(
+      await doPageAction("update_schedule", { schedule_id: "s_digest", schedule_expression: "daily" }),
+    ).toMatchObject({ ok: false });
+    const nothing = (await doPageAction("update_schedule", { schedule_id: "s_digest" })) as {
+      ok: boolean;
+      error: string;
+    };
+    expect(nothing.ok).toBe(false);
+    expect(nothing.error).toContain("Nothing to change");
+
+    expect(createSchedule).not.toHaveBeenCalled();
+    expect(updateSchedule).not.toHaveBeenCalled();
+    expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
+  });
+
+  it("pauses a schedule with update_schedule, changing only what was passed", async () => {
+    serverUpdates();
+    await renderWithSchedules([schedule()]);
+
+    const result = await doPageAction("update_schedule", { schedule_id: "s_digest", enabled: false });
+
+    expect(updateSchedule).toHaveBeenCalledTimes(1);
+    expect(updateSchedule).toHaveBeenCalledWith("s_digest", { enabled: false });
+    expect(result).toEqual({ ok: true, schedule: { ...DIGEST_FOR_AJ, enabled: false } });
+    await waitFor(() => expect(schedulesForAj()).toEqual([{ ...DIGEST_FOR_AJ, enabled: false }]));
+
+    // Other fields: a new time, and null to drop the kick-off message.
+    const retimed = await doPageAction("update_schedule", {
+      schedule_id: "s_digest",
+      schedule_expression: "rate(1 day)",
+      timezone: "UTC",
+      message: null,
+      prompt_args: {},
+    });
+    expect(updateSchedule).toHaveBeenLastCalledWith("s_digest", {
+      schedule_expression: "rate(1 day)",
+      timezone: "UTC",
+      message: null,
+      prompt_args: null,
+    });
+    expect(retimed).toEqual({
+      ok: true,
+      schedule: {
+        ...DIGEST_FOR_AJ,
+        enabled: false,
+        schedule_expression: "rate(1 day)",
+        description: "Every day",
+        timezone: "UTC",
+        message: null,
+      },
+    });
+    expect(page.getData!().data.is_dirty).toBe(false);
+  });
+
+  it("reports a rejected update and leaves the schedule as it was", async () => {
+    updateSchedule.mockRejectedValue({
+      status: 400,
+      body: { error: "Invalid schedule expression: hours: 25 is outside 0-23", code: "invalid_schedule_expression" },
+    });
+    await renderWithSchedules([schedule()]);
+
+    const result = (await doPageAction("update_schedule", {
+      schedule_id: "s_digest",
+      schedule_expression: "cron(0 25 * * ? *)",
+    })) as { ok: boolean; error: string; code?: string };
+
+    expect(result).toMatchObject({ ok: false, code: "invalid_schedule_expression" });
+    expect(result.error).toContain("hours: 25 is outside 0-23");
+    expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
+  });
+
+  it("refuses to update or delete a schedule that is not this agent's", async () => {
+    await renderWithSchedules([schedule()]);
+    // Another agent's schedule that the dashboard happens to have loaded.
+    useSchedulesStore.getState().upsert(schedule({ schedule_id: "s_other", agent_id: "a_other" }));
+
+    for (const schedule_id of ["s_other", "s_does_not_exist"]) {
+      const updated = (await doPageAction("update_schedule", { schedule_id, enabled: false })) as {
+        ok: boolean;
+        error: string;
+      };
+      expect(updated.ok).toBe(false);
+      expect(updated.error).toContain(schedule_id);
+      expect(updated.error).toContain("on this agent");
+
+      const deleted = (await doPageAction("delete_schedule", { schedule_id })) as {
+        ok: boolean;
+        error: string;
+      };
+      expect(deleted.ok).toBe(false);
+      expect(deleted.error).toContain("on this agent");
+      expect(deleted).not.toHaveProperty("status");
+    }
+
+    expect(updateSchedule).not.toHaveBeenCalled();
+    expect(deleteSchedule).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(useSchedulesStore.getState().byAgent.a_other.data).toHaveLength(1);
+    expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
+  });
+
+  it("delete_schedule asks the user, and deletes only when they confirm", async () => {
+    deleteSchedule.mockResolvedValue({ success: true });
+    await renderWithSchedules([schedule(), schedule({ schedule_id: "s_keep", schedule_expression: "rate(2 hours)" })]);
+
+    const result = await doPageAction("delete_schedule", { schedule_id: "s_digest" });
+
+    expect(result).toEqual({
+      ok: true,
+      status: "awaiting_user_confirmation",
+      note: "A confirmation dialog is open. The schedule has not been deleted; the user must confirm.",
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Delete Daily at 09:00 (Australia/Melbourne)?")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Aj asked to delete this schedule/)).toBeInTheDocument();
+    // Still there: Aj's call deleted nothing.
+    expect(deleteSchedule).not.toHaveBeenCalled();
+    expect(schedulesForAj().map((s) => s.schedule_id)).toEqual(["s_digest", "s_keep"]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteSchedule).toHaveBeenCalledTimes(1));
+    expect(deleteSchedule).toHaveBeenCalledWith("s_digest");
+    await waitFor(() => expect(schedulesForAj().map((s) => s.schedule_id)).toEqual(["s_keep"]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("delete_schedule deletes nothing when the user cancels", async () => {
+    await renderWithSchedules([schedule()]);
+
+    await doPageAction("delete_schedule", { schedule_id: "s_digest" });
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(deleteSchedule).not.toHaveBeenCalled();
+    expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
+    expect(storedSchedules()).toHaveLength(1);
+  });
+
+  it("keeps the schedule and the question open when the delete fails", async () => {
+    deleteSchedule.mockRejectedValue({ status: 500, body: { error: "boom" } });
+    await renderWithSchedules([schedule()]);
+
+    await doPageAction("delete_schedule", { schedule_id: "s_digest" });
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteSchedule).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" })).toBeEnabled(),
+    );
+    expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
+  });
+
+  it("creates and then updates through the same handler, before a re-render", async () => {
+    serverCreates("s_new");
+    serverUpdates();
+    await renderWithSchedules([]);
+
+    // Same handler reference for both calls, as when Aj does both in one
+    // turn: the second must find the schedule the first one just created.
+    const handler = page.doAction!;
+    const created = (await handler("create_schedule", {
+      schedule_expression: "rate(2 hours)",
+    })) as { ok: boolean; schedule: ForAj };
+    const paused = await handler("update_schedule", {
+      schedule_id: created.schedule.schedule_id,
+      enabled: false,
+    });
+    const asked = await handler("delete_schedule", { schedule_id: "s_new" });
+
+    expect(created.ok).toBe(true);
+    expect(updateSchedule).toHaveBeenCalledWith("s_new", { enabled: false });
+    expect(paused).toMatchObject({
+      ok: true,
+      schedule: { schedule_id: "s_new", description: "Every 2 hours", enabled: false },
+    });
+    expect(asked).toMatchObject({ ok: true, status: "awaiting_user_confirmation" });
+    await waitFor(() =>
+      expect(schedulesForAj()).toEqual([
+        {
+          ...DIGEST_FOR_AJ,
+          schedule_id: "s_new",
+          schedule_expression: "rate(2 hours)",
+          description: "Every 2 hours",
+          timezone: BROWSER_TZ,
+          enabled: false,
+          message: null,
+        },
+      ]),
+    );
   });
 });

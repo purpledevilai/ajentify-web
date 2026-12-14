@@ -123,7 +123,7 @@ export default function DocumentBuilderPage() {
         is_dirty: form ? isDirty() : false,
         data_error: dataError,
         draft: form,
-        note: "You can set the name and data via set_name/set_data actions; saving and deleting are user actions.",
+        note: "set_name and set_data only change the draft (is_dirty turns true); call save to store it. save is refused while data_error is set. Deleting the document is a user action.",
       },
       actions: {
         set_name: {
@@ -134,6 +134,11 @@ export default function DocumentBuilderPage() {
           description:
             "Set the document JSON data. Pass valid JSON as a string.",
           argsSchema: z.toJSONSchema(SetDataArgs),
+        },
+        save: {
+          description:
+            "Save the draft, as the Save button does. For a new document this creates it and returns its document_id. Does nothing when there are no unsaved changes.",
+          argsSchema: { type: "object", properties: {}, additionalProperties: false },
         },
       },
     }),
@@ -154,11 +159,33 @@ export default function DocumentBuilderPage() {
           setDataString(parsed.value);
           return { ok: true };
         }
+        case "save": {
+          // Read the live store: `save` often follows a set_* call in the
+          // same turn, before this handler is re-registered.
+          const store = useDocumentBuilderStore.getState();
+          if (store.dataError) {
+            return { ok: false, error: `The data is not valid JSON: ${store.dataError}` };
+          }
+          if (!store.isDirty()) {
+            return { ok: true, saved: false, note: "There were no unsaved changes." };
+          }
+          const wasNew = document_id === "_";
+          const saved = await store.save();
+          const after = useDocumentBuilderStore.getState();
+          if (!saved) {
+            return { ok: false, error: after.saveError ?? "The document could not be saved." };
+          }
+          toast.success("Document saved");
+          if (wasNew && after.documentId && after.documentId !== "_") {
+            router.replace(`/app/documents/${after.documentId}`);
+          }
+          return { ok: true, saved: true, document_id: after.documentId };
+        }
         default:
           return { ok: false, error: `unknown action: ${key}` };
       }
     },
-    [form, setName, setDataString, SetDataArgs],
+    [form, setName, setDataString, SetDataArgs, document_id, router],
   );
 
   if (notFound) {

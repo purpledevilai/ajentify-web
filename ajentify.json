@@ -3,63 +3,169 @@
   "tools": {
     "view_docs": {
       "name": "view_docs",
-      "description": "Fetch a page of the Ajentify API docs as markdown. Path defaults to '/docs' (the docs index). Pass a sub-path to drill in, e.g. '/docs/POST/context' or '/docs/web-chat-quickstart'.",
+      "description": "Read a page of the Ajentify docs as markdown, from the API of the environment this dashboard is connected to. '/docs' (the default) is the index of API endpoints and guides. Pass a sub-path to open one page: a guide such as '/docs/guides/platform-overview' or '/docs/web-chat-quickstart', an endpoint such as '/docs/POST/context', or '/docs/manifest-schema.json' for the manifest schema. Returns {ok, path, markdown}, or {ok: false, status, error} when the page does not exist.",
       "input_schema_file": "schemas/viewDocs.ts#ViewDocsInput",
       "is_client_side_tool": true
     },
     "list_agents": {
       "name": "list_agents",
-      "description": "List all agents in the current organization. Each entry includes agent_id, name, description, prompt, model_id, tools, and configuration flags.",
+      "description": "List every agent in the user's current organization, in full: agent_id, agent_name, agent_description, prompt, model_id, tools (tool ids), mcp_connections (connection ids), is_public, agent_speaks_first, prompt-argument settings, voice settings, and stage_id / logical_name when the agent was deployed from a manifest. Prompts make this result large; when you only need the agent the user is looking at, read the page instead.",
       "is_client_side_tool": true
     },
     "list_tools": {
       "name": "list_tools",
-      "description": "List all custom tools in the current organization. Each entry includes tool_id, name, description, JSON schema, language, and flags (is_client_side_tool, is_async, pass_context).",
+      "description": "List the custom tools the user's current organization has built. Each entry has tool_id, name, description, code (Python, empty for client-side tools), pd_id (the parameter definition that holds the input schema; look it up with list_parameter_definitions), and the flags is_client_side_tool, is_async and pass_context. Built-in tools are not here; use list_default_tools for those.",
       "is_client_side_tool": true
     },
     "list_default_tools": {
       "name": "list_default_tools",
-      "description": "List all built-in default tools available to any agent (web search, memory, calendar, etc.). Use this together with list_tools to find a tool_id when wiring up an agent.",
+      "description": "The platform's built-in tools, grouped by category. Each category carries a description of what it is for and when to attach it, which is what to read when choosing building blocks for an agent. Called without arguments it returns every category with its tools as {tool_id, name, description}, where the description is shortened to a sentence or two. Pass `category` (for example 'Gmail') or `tool_id` (for example 'send_ajentify_email') to get the full descriptions and the parameter schemas for just that part. A tool's tool_id is what goes in an agent's tool list.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": ["string", "null"],
+            "description": "A category name exactly as returned by this tool, for example 'Filesystem' or 'Google Calendar'. Returns only that category, with full tool descriptions and parameter schemas."
+          },
+          "tool_id": {
+            "type": ["string", "null"],
+            "description": "A built-in tool id, for example 'create_context'. Returns only that tool, with its full description and parameter schema. Takes precedence over `category`."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "is_client_side_tool": true
     },
     "list_api_keys": {
       "name": "list_api_keys",
-      "description": "List all API keys for the current organization. Returns token hints (last 8 chars) and validity status, never the raw tokens.",
+      "description": "List the organization API keys of the user's current organization: api_key_id, a token hint (the last 8 characters), whether the key is still valid, and when it was created. The key itself is never included; it is shown to the user once, when it is created.",
       "is_client_side_tool": true
     },
     "list_sres": {
       "name": "list_sres",
-      "description": "List all Structured Response Endpoints (SREs) in the current organization. Each entry includes sre_id, name, output schema, prompt template, and model.",
+      "description": "List the Structured Response Endpoints (SREs) in the user's current organization. An SRE is a single model call that returns JSON matching a schema. Each entry has sre_id, name, description, prompt_template, variable_names, model_id, is_public, pd_id (the parameter definition that holds the output schema; look it up with list_parameter_definitions), and stage_id / logical_name when it was deployed from a manifest.",
       "is_client_side_tool": true
     },
     "list_integrations": {
       "name": "list_integrations",
-      "description": "List all OAuth-style integrations (Gmail, Outlook, Google Calendar, Jira, etc.) configured for the current organization.",
+      "description": "List the integrations connected in the user's current organization. An integration is one Google or Microsoft account connected for one product (gmail, google_calendar, google_sheets, google_docs, google_drive or outlook). Each entry has integration_id (the value that goes in an agent's prompt so the product's tools can use the account), type, provider, account (the connected email address), access (read and/or write), granted_scopes and status. No tokens are included.",
+      "is_client_side_tool": true
+    },
+    "list_mcp_connections": {
+      "name": "list_mcp_connections",
+      "description": "List the MCP connections in the user's current organization. An MCP connection links an external MCP server; the tools selected on it become available to every agent the connection is attached to. Each entry has mcp_connection_id (the value in an agent's mcp_connections list), name, mcp_host (the server's host name), requires_auth, and selected_tools as {name, description}. A connection with no selected tools gives an agent nothing until the user picks tools on its page. Tokens and other credentials are never included.",
+      "is_client_side_tool": true
+    },
+    "list_filesystems": {
+      "name": "list_filesystems",
+      "description": "List the filesystems in the user's current organization. A filesystem is a persistent tree of described folders and text files that every agent in the organization can be given as memory. Each entry has filesystem_id, name, description (also the description of its root folder) and root_path, the '/<filesystem_id>' path an agent starts from. File contents are not included.",
+      "is_client_side_tool": true
+    },
+    "list_phone_numbers": {
+      "name": "list_phone_numbers",
+      "description": "List the phone numbers registered in the user's current organization. A number routes incoming calls to one agent, which must be on a realtime model. Each entry has phone_number_id, phone_number (E.164), friendly_name, provider, ownership, and agent_id / agent_name of the agent that answers (both null when no agent is attached, in which case callers hear a short message and the call ends). Twilio credentials and account identifiers are never included.",
+      "is_client_side_tool": true
+    },
+    "list_schedules": {
+      "name": "list_schedules",
+      "description": "List schedules, the timers that run an agent automatically. Schedules are loaded per agent: pass `agent_id` when you know which agent the user means. Without it every agent of the organization is checked, one request per agent, which is slower in a large organization. Returns {count, scope, schedules}; each schedule has schedule_id, agent_id, agent_name, name, schedule_expression (rate(...), cron(...) or at(...)), timezone, enabled, message (the optional kick-off message), prompt_args, run_count, last_run_at, last_status, last_error and last_context_id (the conversation the last run produced). If `failed_agent_ids` is present, those agents could not be read and the list is incomplete.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": ["string", "null"],
+            "description": "List only this agent's schedules. Omit to list the schedules of every agent in the organization."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "list_contexts": {
+      "name": "list_contexts",
+      "description": "Find conversations (contexts) in the user's current organization, newest first. Pass `agent_id` for one agent's conversations, which is the usual call; `client_id` narrows to one end user. One list covers both places conversations are kept: those started through the API or on a public agent, and the signed-in user's own (dashboard chats, and runs of schedules they created). Returns {count, contexts, next_cursor}. Each conversation has context_id, agent_id, agent_name, owner_kind ('api_key' = started by the user's backend with an organization API key, 'public' = a visitor on a public agent, 'user' = the signed-in user), source ('organization' or 'own_history', the list it was found in), client_id, last_message_preview (the start of its latest message), created_at and updated_at (Unix seconds). Messages are not included: read a conversation with read_context. For older conversations pass next_cursor back as `cursor`, keeping the other arguments the same; it is null at the end. Conversations that other dashboard users started are private to them and are never listed. If `failed_sources` is present, that part could not be read and the list is incomplete.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": ["string", "null"],
+            "description": "List only this agent's conversations. Omit to list the conversations of every agent in the organization."
+          },
+          "client_id": {
+            "type": ["string", "null"],
+            "description": "List only the conversations with this client id, which groups one end user's conversations."
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "description": "Conversations per page, 1 to 50. Defaults to 20. A page can hold a few more than this when the signed-in user's own conversations fall in the same period."
+          },
+          "cursor": {
+            "type": ["string", "null"],
+            "description": "The next_cursor of the previous result, to get the next (older) page. Omit to start from the newest conversation."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "read_context": {
+      "name": "read_context",
+      "description": "Read one conversation's messages in order, by context_id (from list_contexts, a schedule's last_context_id, or a contexts page). Returns the conversation's facts (agent_id, agent_name, model_id, owner_kind, client_id, created_at, updated_at, total_messages, message_counts) and `messages`, each with `index` and `role`: 'human', 'ai' or 'system' with `text`; 'tool_call' with `tool_name`; 'tool_result' with `tool_name` and `output_chars`. Tool inputs and outputs are left out unless `include_tool_io` is true. The result is kept small: a long message is cut, ends with '…[truncated: first N of M characters shown]' and has truncated: true, and a long conversation stops early. `next_offset` is the index to continue from (null after the last message): pass it as `offset`. To read more of one cut message, call again with its index as `offset` and `limit` 1. `include_system_prompt` adds the system prompt the conversation was created with, to compare with the agent's current prompt. A failure comes back as {error, code}, where code is 'not_found', 'no_access' (a conversation another dashboard user started) or 'load_failed'. Values under credential-like names (tokens, keys, passwords) are replaced with '[redacted]'.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "context_id": {
+            "type": "string",
+            "description": "The id of the conversation to read."
+          },
+          "offset": {
+            "type": ["integer", "null"],
+            "description": "Index of the first message to return, counting from 0. Defaults to 0. Indexes count tool calls and tool results whether or not their contents are shown."
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "description": "How many messages to return at most, 1 to 100. Defaults to 50. Fewer come back when the result would grow too large. With 1, the single message is shown at much greater length."
+          },
+          "include_tool_io": {
+            "type": ["boolean", "null"],
+            "description": "Set true to include what each tool was called with (`input`, as JSON text) and what it returned (`output`), each shortened. Use it when checking whether the agent used a tool correctly. Defaults to false."
+          },
+          "include_system_prompt": {
+            "type": ["boolean", "null"],
+            "description": "Set true to include `system_prompt`, the agent's prompt as it was when this conversation was created. Defaults to false."
+          }
+        },
+        "required": ["context_id"],
+        "additionalProperties": false
+      },
       "is_client_side_tool": true
     },
     "list_parameter_definitions": {
       "name": "list_parameter_definitions",
-      "description": "List all parameter definitions (reusable JSON schemas) in the current organization.",
+      "description": "List the parameter definitions in the user's current organization. A parameter definition is a stored JSON Schema, referenced by pd_id from a custom tool (its input schema) or an SRE (its output schema). Each entry has pd_id and schema.",
       "is_client_side_tool": true
     },
     "list_data_windows": {
       "name": "list_data_windows",
-      "description": "List all data windows (real-time cached data sources for agents) in the current organization.",
+      "description": "List the data windows in the user's current organization, including their data. A data window is a named block of data that an agent opens with the built-in open_data_window tool and that is refreshed on every turn instead of piling up in the conversation. Data windows are managed through the API; there is no dashboard page for them.",
       "is_client_side_tool": true
     },
     "list_json_documents": {
       "name": "list_json_documents",
-      "description": "List all JSON documents (agent memory / structured data stores) in the current organization.",
+      "description": "List the JSON documents in the user's current organization, including their data. A JSON document is a named JSON record that the dashboard (/app/documents) and the REST API can read and write.",
       "is_client_side_tool": true
     },
     "list_stages": {
       "name": "list_stages",
-      "description": "List all deploy stages in the current organization (logical groups of deployed agents, tools, and SREs).",
+      "description": "List the stages in the user's current organization: stage_id, name and description. A stage is a named group of resources deployed together from one manifest, for example 'staging' and 'production'.",
       "is_client_side_tool": true
     },
     "list_models": {
       "name": "list_models",
-      "description": "List all available LLM models, their providers, context window sizes, and pricing.",
+      "description": "List the models an agent or SRE can run on. `model` is the value to use as a model_id. Each entry also has model_provider, context_window_size, token prices in USD per million tokens, and is_realtime. Only a realtime model can take voice calls, so an agent needs one before a phone number can be attached to it.",
       "is_client_side_tool": true
     }
   },
@@ -67,9 +173,9 @@
   "agents": {
     "aj": {
       "name": "Aj",
-      "description": "Ajentify's in-dashboard assistant. Navigates the UI, inspects resources, and helps users design agents, tools, and API integrations.",
+      "description": "Ajentify's in-dashboard assistant. Knows the platform, works in the user's dashboard session through page data and page actions, and helps users design and set up agents, tools and integrations.",
       "prompt_file": "prompts/aj.md",
-      "model_id": "gpt-5.2",
+      "model_id": "gpt-5.6-sol",
       "is_public": false,
       "agent_speaks_first": false,
       "tools": [
@@ -80,14 +186,20 @@
         "list_agents",
         "list_tools",
         "list_default_tools",
-        "list_api_keys",
-        "list_sres",
+        "list_models",
         "list_integrations",
-        "list_parameter_definitions",
-        "list_data_windows",
-        "list_json_documents",
+        "list_mcp_connections",
+        "list_filesystems",
+        "list_phone_numbers",
+        "list_schedules",
+        "list_contexts",
+        "read_context",
         "list_stages",
-        "list_models"
+        "list_sres",
+        "list_parameter_definitions",
+        "list_api_keys",
+        "list_data_windows",
+        "list_json_documents"
       ]
     }
   }

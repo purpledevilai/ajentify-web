@@ -135,7 +135,7 @@ export default function AgentsPage() {
             tool_count: a.tools?.length ?? 0,
           })),
         note:
-          "Use list_agents for the full set of fields. Saving and deleting agents are user actions.",
+          "Use list_agents for the full set of fields. Open an agent to edit and save it. Deleting agents is a user action.",
       },
       actions: {
         set_search: {

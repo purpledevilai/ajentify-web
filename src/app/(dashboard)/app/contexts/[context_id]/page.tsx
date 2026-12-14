@@ -296,7 +296,7 @@ export default function ContextDetailPage() {
         session_model_id: sessionModelId,
         session_kind: isRealtime ? "voice" : "chat",
         session_open: sessionOpen,
-        note: "Context inspector. The header button opens this context in the full chat page (/app/chat/<context_id>) for text agents, or a voice session dialog for realtime agents. The messages are not in this page data: read them with the read_context tool, passing this context_id.",
+        note: "Context inspector. The header button opens this context in the full chat page (/app/chat/<context_id>) for text agents, or a voice session dialog for realtime agents. The messages are not in this page's state: read them with the read_context tool, passing this context_id.",
       },
       actions: {},
     }),

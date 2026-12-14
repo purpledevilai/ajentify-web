@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ApiAgent, ApiDefaultTool, ApiSchedule } from "@/types/api";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ApiAgent, ApiDefaultTool, ApiSchedule, ApiTool } from "@/types/api";
 
 // --- next/navigation -------------------------------------------------------
 const router = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() };
@@ -78,10 +78,11 @@ vi.mock("@/lib/api/agents", () => ({
     update: (...a: unknown[]) => updateAgent(...a),
   },
 }));
+const listTools = vi.fn();
 const listDefaultTools = vi.fn();
 vi.mock("@/lib/api/tools", () => ({
   toolsApi: {
-    list: async () => ({ tools: [] }),
+    list: (...a: unknown[]) => listTools(...a),
     listDefault: (...a: unknown[]) => listDefaultTools(...a),
   },
 }));
@@ -118,6 +119,7 @@ import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useDefaultToolsStore } from "@/lib/stores/default-tools-store";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { useSchedulesStore } from "@/lib/stores/schedules-store";
+import { useToolsStore } from "@/lib/stores/tools-store";
 
 const PROMPT = [
   "You are a support bot for Acme.",
@@ -172,6 +174,7 @@ beforeEach(() => {
   page.doAction = null;
   listAgents.mockReset();
   updateAgent.mockReset();
+  listTools.mockReset();
   listDefaultTools.mockReset();
   listSchedules.mockReset();
   createSchedule.mockReset();
@@ -179,11 +182,13 @@ beforeEach(() => {
   deleteSchedule.mockReset();
   schedulesSection.real = false;
   useAgentsStore.getState().reset();
+  useToolsStore.getState().reset();
   useDefaultToolsStore.getState().reset();
   useAgentBuilderStore.getState().reset();
   useSchedulesStore.getState().reset();
   useOrgStore.setState({ activeOrgId: "o1" });
   listAgents.mockResolvedValue({ agents: [SUPPORT] });
+  listTools.mockResolvedValue({ tools: [] });
   listDefaultTools.mockResolvedValue({ tools: [] });
   listSchedules.mockResolvedValue({ schedules: [] });
 });
@@ -218,7 +223,7 @@ describe("/app/agents/[id] — an attached tool id the dashboard cannot resolve"
     expect(draftTools()).toEqual(["get_time", "pass_event", "open_memory_window"]);
     expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
 
-    // Aj is told the same thing through get_page_data.
+    // Aj is told the same thing through get_page_state.
     expect(page.getData!().data.attached_tools).toEqual([
       { tool_id: "get_time", name: "get_time", source: "default", description: "Does get_time." },
       { tool_id: "pass_event", name: null, source: "unknown" },
@@ -262,8 +267,234 @@ describe("/app/agents/[id] — an attached tool id the dashboard cannot resolve"
   });
 });
 
+describe("/app/agents/[id] — the tools Aj can attach", () => {
+  // A catalogue the size of production's when Aj ran out of context on this
+  // page: about 120 attachable tools with descriptions of some 500 characters,
+  // which made about 72 KB of every read while they were in the page data.
+  const CATEGORIES = ["Gmail", "Outlook", "Google Calendar", "Google Sheets", "Filesystem", "Agents"];
+  const longDescription = (tool_id: string) =>
+    `CATALOGUE:${tool_id}. ` +
+    "Sends, reads or changes one record in the connected account. Requires the integration_id of the account in the agent's prompt, and the access chosen when the account was connected limits what it may do. ".repeat(
+      2,
+    ) +
+    "Returns the record as JSON, or an error that says what was wrong with the request.";
+  const BUILT_IN: ApiDefaultTool[] = Array.from({ length: 110 }, (_, i) => {
+    const tool_id = `built_in_tool_${i}`;
+    return {
+      tool_id,
+      name: tool_id,
+      description: longDescription(tool_id),
+      parameters: {
+        type: "object",
+        properties: { integration_id: { type: "string" }, query: { type: "string" } },
+      },
+      category: CATEGORIES[i % CATEGORIES.length],
+    };
+  });
+  const CUSTOM: ApiTool[] = Array.from({ length: 10 }, (_, i) => ({
+    tool_id: `c0ffee00-0000-4000-8000-00000000000${i}`,
+    org_id: "o1",
+    name: `custom_tool_${i}`,
+    description: longDescription(`custom_tool_${i}`),
+    pd_id: null,
+    code: "def run():\n    return {}\n",
+    pass_context: false,
+    is_async: false,
+    is_client_side_tool: false,
+    created_at: 1,
+    updated_at: 1,
+  }));
+  const ATTACHED = [
+    "built_in_tool_0",
+    "built_in_tool_1",
+    "built_in_tool_2",
+    "built_in_tool_3",
+    CUSTOM[0].tool_id,
+  ];
+  const WITH_TOOLS: ApiAgent = { ...SUPPORT, tools: ATTACHED };
+  const draftTools = () => useAgentBuilderStore.getState().form?.tools;
+
+  async function renderWithCatalogue(agent: ApiAgent = WITH_TOOLS) {
+    listAgents.mockResolvedValue({ agents: [agent] });
+    listTools.mockResolvedValue({ tools: CUSTOM });
+    listDefaultTools.mockResolvedValue({ tools: BUILT_IN });
+    await renderPage();
+    await waitFor(() => {
+      expect(useToolsStore.getState().loaded).toBe(true);
+      expect(useDefaultToolsStore.getState().loaded).toBe(true);
+    });
+  }
+
+  it("keeps the catalogue of attachable tools out of the page data, whatever its size", async () => {
+    await renderWithCatalogue();
+    // What the page has loaded would add this much to the page data.
+    const catalogue = [...BUILT_IN, ...CUSTOM].map((t) => ({
+      tool_id: t.tool_id,
+      name: t.name,
+      source: "default",
+      description: t.description,
+    }));
+    expect(catalogue).toHaveLength(120);
+    expect(JSON.stringify(catalogue).length).toBeGreaterThan(70_000);
+
+    const result = page.getData!();
+    expect(result.data).not.toHaveProperty("available_tools");
+    expect((result.data.attached_tools as Array<{ tool_id: string }>).map((t) => t.tool_id)).toEqual(
+      ATTACHED,
+    );
+
+    // What Aj receives is this as JSON. Under any field name, a tool that is
+    // not attached must not be in it: its description appears nowhere.
+    const sent = JSON.stringify(result);
+    const described = [...sent.matchAll(/CATALOGUE:([a-z0-9_]+)\./g)].map((m) => m[1]);
+    expect(described).toEqual([
+      "built_in_tool_0",
+      "built_in_tool_1",
+      "built_in_tool_2",
+      "built_in_tool_3",
+      "custom_tool_0",
+    ]);
+    expect(sent).not.toContain("built_in_tool_4");
+    expect(sent).not.toContain(CUSTOM[1].tool_id);
+
+    // An agent with a short prompt and five tools: about 5,200 characters of
+    // data and 16,600 with the actions. With `available_tools` it was 89,900.
+    expect(JSON.stringify(result.data).length).toBeLessThan(8_000);
+    expect(sent.length).toBeLessThan(20_000);
+  });
+
+  it("tells Aj where tool ids come from instead", async () => {
+    await renderWithCatalogue();
+
+    const { data, actions } = page.getData!();
+    for (const text of [actions.set_tools.description, actions.add_tool.description, String(data.note)]) {
+      expect(text).toContain("list_default_tools");
+      expect(text).toContain("list_tools");
+      expect(text).toContain("attached_tools");
+      expect(text).not.toContain("available_tools");
+    }
+    expect(JSON.stringify(page.getData!())).not.toContain("available_tools");
+  });
+
+  it("attaches a built-in tool and a custom tool by id, as before", async () => {
+    await renderWithCatalogue();
+
+    expect(await doPageAction("add_tool", { tool_id: "built_in_tool_57" })).toEqual({ ok: true });
+    await waitFor(() => expect(draftTools()).toEqual([...ATTACHED, "built_in_tool_57"]));
+    expect(await doPageAction("add_tool", { tool_id: CUSTOM[7].tool_id })).toEqual({ ok: true });
+    await waitFor(() =>
+      expect(draftTools()).toEqual([...ATTACHED, "built_in_tool_57", CUSTOM[7].tool_id]),
+    );
+    // Attaching what is attached already is still a no-op.
+    expect(await doPageAction("add_tool", { tool_id: "built_in_tool_57" })).toEqual({ ok: true });
+    expect(draftTools()).toEqual([...ATTACHED, "built_in_tool_57", CUSTOM[7].tool_id]);
+
+    expect(
+      await doPageAction("set_tools", { tool_ids: ["built_in_tool_9", CUSTOM[2].tool_id] }),
+    ).toEqual({ ok: true });
+    expect(draftTools()).toEqual(["built_in_tool_9", CUSTOM[2].tool_id]);
+    expect(await doPageAction("set_tools", { tool_ids: [] })).toEqual({ ok: true });
+    expect(draftTools()).toEqual([]);
+  });
+
+  it("refuses add_tool with an id that is not a tool, and says where ids come from", async () => {
+    await renderWithCatalogue();
+
+    const result = (await doPageAction("add_tool", { tool_id: "send_gmail_message" })) as {
+      ok: boolean;
+      error: string;
+    };
+
+    expect(result).toEqual({
+      ok: false,
+      error:
+        'No tool has the tool_id "send_gmail_message". Nothing was changed. Valid tool ids come from list_default_tools (built-in tools, by category) and list_tools (the organization\'s custom tools); `attached_tools` on this page shows what is attached now.',
+    });
+    expect(draftTools()).toEqual(ATTACHED);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("says which id to use when given a custom tool's name", async () => {
+    await renderWithCatalogue();
+
+    const result = (await doPageAction("add_tool", { tool_id: "custom_tool_3" })) as {
+      ok: boolean;
+      error: string;
+    };
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('No tool has the tool_id "custom_tool_3"');
+    expect(result.error).toContain(
+      `"custom_tool_3" is the name of a custom tool; its tool_id is "${CUSTOM[3].tool_id}".`,
+    );
+    expect(draftTools()).toEqual(ATTACHED);
+  });
+
+  it("refuses set_tools as a whole when one id is not a tool", async () => {
+    await renderWithCatalogue();
+
+    const result = (await doPageAction("set_tools", {
+      tool_ids: ["built_in_tool_0", "web_serach", "built_in_tool_9", "get_weather"],
+    })) as { ok: boolean; error: string };
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('No tool has these tool_ids: "web_serach", "get_weather".');
+    expect(result.error).toContain("Nothing was changed.");
+    expect(result.error).toContain("list_default_tools");
+    expect(result.error).toContain("list_tools");
+    expect(result.error).not.toContain("built_in_tool_9");
+    expect(draftTools()).toEqual(ATTACHED);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("lets an id that is attached already stay, even one the dashboard cannot resolve", async () => {
+    // `pass_event` was a built-in tool once; the agent still carries the id.
+    await renderWithCatalogue({ ...SUPPORT, tools: ["built_in_tool_0", "pass_event"] });
+
+    expect(
+      await doPageAction("set_tools", { tool_ids: ["pass_event", "built_in_tool_0", "built_in_tool_5"] }),
+    ).toEqual({ ok: true });
+    await waitFor(() => expect(draftTools()).toEqual(["pass_event", "built_in_tool_0", "built_in_tool_5"]));
+    expect(await doPageAction("add_tool", { tool_id: "pass_event" })).toEqual({ ok: true });
+    expect(draftTools()).toEqual(["pass_event", "built_in_tool_0", "built_in_tool_5"]);
+
+    // Once detached it is an unknown id like any other.
+    expect(await doPageAction("remove_tool", { tool_id: "pass_event" })).toEqual({ ok: true });
+    await waitFor(() => expect(draftTools()).toEqual(["built_in_tool_0", "built_in_tool_5"]));
+    expect(await doPageAction("add_tool", { tool_id: "pass_event" })).toMatchObject({ ok: false });
+    expect(draftTools()).toEqual(["built_in_tool_0", "built_in_tool_5"]);
+  });
+
+  it("does not call an id unknown when the list it would be in failed to load", async () => {
+    await renderWithCatalogue();
+    // The custom tools are gone from the dashboard's cache and cannot be
+    // fetched again (the agent builder itself does not open without them).
+    act(() => useToolsStore.getState().reset());
+    listTools.mockRejectedValue(new Error("Network down"));
+
+    // An id found in the list that did load is attached as usual.
+    expect(await doPageAction("add_tool", { tool_id: "built_in_tool_57" })).toEqual({ ok: true });
+    await waitFor(() => expect(draftTools()).toEqual([...ATTACHED, "built_in_tool_57"]));
+
+    const result = (await doPageAction("add_tool", { tool_id: CUSTOM[7].tool_id })) as {
+      ok: boolean;
+      error: string;
+    };
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe(
+      `The list of the organization's custom tools could not be loaded (Network down), so "${CUSTOM[7].tool_id}" cannot be checked. Nothing was changed; try again.`,
+    );
+    expect(result.error).not.toContain("No tool has");
+    expect(draftTools()).toEqual([...ATTACHED, "built_in_tool_57"]);
+
+    // The check loads the list again, so the retry works once the API does.
+    listTools.mockResolvedValue({ tools: CUSTOM });
+    expect(await doPageAction("add_tool", { tool_id: CUSTOM[7].tool_id })).toEqual({ ok: true });
+  });
+});
+
 describe("/app/agents/[id] — Aj's edit_prompt page action", () => {
-  it("tells Aj the edits shape through get_page_data", async () => {
+  it("tells Aj the edits shape through get_page_actions", async () => {
     await renderPage();
 
     const { actions } = page.getData!();

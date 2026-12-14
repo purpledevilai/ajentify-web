@@ -20,7 +20,8 @@ const EXAMPLES: Record<string, { code: string; insight: string }> = {
     "model_id": "gpt-5.2",
     "prompt": "You are a web agent operating in the browser. You have tools to navigate and perform actions on the web app. Use your tools to assist the user with the app, navigating, filling in forms, finding answers in docs, and automating processes.",
     "tools": [
-      "get_page_data",
+      "get_page_state",
+      "get_page_actions",
       "do_page_action",
       "navigate",
       "search_docs",

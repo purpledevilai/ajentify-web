@@ -100,7 +100,7 @@ const DEFAULT_NEW_AGENT_NAME = "Untitled agent";
 const TOOLS_COLLAPSED_LIMIT = 5;
 
 /** Args of the `edit_prompt` page action. Aj only learns the `edits` shape
- *  from this schema (it arrives in the get_page_data result), so it carries
+ *  from this schema (it arrives in the get_page_actions result), so it carries
  *  the package's canonical one unchanged. */
 const EDIT_PROMPT_ARGS_SCHEMA = {
   type: "object",
@@ -194,7 +194,7 @@ const CreateScheduleArgs = z.strictObject({
     .string()
     .optional()
     .describe(
-      `${SCHEDULE_TIMEZONE_HELP} Default: the browser's timezone, shown as \`default_schedule_timezone\` in the page data.`,
+      `${SCHEDULE_TIMEZONE_HELP} Default: the browser's timezone, shown as \`default_schedule_timezone\` in the page state.`,
     ),
   message: z
     .string()
@@ -214,7 +214,7 @@ const CreateScheduleArgs = z.strictObject({
 const UpdateScheduleArgs = z.strictObject({
   schedule_id: z
     .string()
-    .describe("The schedule to change: a `schedule_id` from `schedules` in the page data."),
+    .describe("The schedule to change: a `schedule_id` from `schedules` in the page state."),
   schedule_expression: ScheduleExpressionArg.optional().describe(
     `New timing. ${SCHEDULE_EXPRESSION_FORMS}`,
   ),
@@ -240,7 +240,7 @@ const UpdateScheduleArgs = z.strictObject({
 const ScheduleIdArgs = z.strictObject({
   schedule_id: z
     .string()
-    .describe("A `schedule_id` from `schedules` in the page data."),
+    .describe("A `schedule_id` from `schedules` in the page state."),
 });
 
 const SCHEDULE_ARGS_SCHEMAS = {
@@ -342,7 +342,7 @@ async function findAgentSchedule(
   }
   return {
     ok: false,
-    error: `No schedule with schedule_id "${scheduleId}" on this agent. Nothing was changed. Use a schedule_id from \`schedules\` in the page data.`,
+    error: `No schedule with schedule_id "${scheduleId}" on this agent. Nothing was changed. Use a schedule_id from \`schedules\` in the page state.`,
   };
 }
 
@@ -716,7 +716,7 @@ export default function AgentBuilderPage() {
         },
         delete_schedule: {
           description:
-            "Ask the user to delete one of this agent's schedules: opens a confirmation dialog on the page naming it. Nothing is deleted until the user confirms there, and you cannot confirm for them; read the page data again to see whether it is gone. To stop a schedule without deleting it, use update_schedule with `enabled: false`.",
+            "Ask the user to delete one of this agent's schedules: opens a confirmation dialog on the page naming it. Nothing is deleted until the user confirms there, and you cannot confirm for them; read the page state again to see whether it is gone. To stop a schedule without deleting it, use update_schedule with `enabled: false`.",
           argsSchema: SCHEDULE_ARGS_SCHEMAS.id,
         },
         save: {

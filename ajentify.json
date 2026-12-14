@@ -179,7 +179,8 @@
       "is_public": false,
       "agent_speaks_first": false,
       "tools": [
-        "get_page_data",
+        "get_page_state",
+        "get_page_actions",
         "do_page_action",
         "navigate",
         "view_docs",

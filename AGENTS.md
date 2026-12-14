@@ -203,7 +203,7 @@ An agent can reference these tool IDs in its `tools` list without declaring them
 - **Outlook:** `list_outlook_emails`, `get_outlook_email`, `send_outlook_email`, `set_outlook_email_read_status`, `create_outlook_draft`, `list_outlook_drafts`, `get_outlook_draft`, `update_outlook_draft`, `send_outlook_draft`, `delete_outlook_draft`, `list_outlook_folders`, `create_outlook_folder`, `delete_outlook_folder`, `move_outlook_email`, `modify_outlook_email_categories`, `reply_outlook_email`, `reply_all_outlook_email`, `create_outlook_reply_draft`, `create_outlook_reply_all_draft`, `archive_outlook_email`, `trash_outlook_email`, `untrash_outlook_email`, `delete_outlook_email`
 - **Google Calendar:** `list_calendar_events`, `get_calendar_event`, `create_calendar_event`, `update_calendar_event`, `delete_calendar_event`, `list_calendars`
 - **Google Maps:** `search_places`, `get_place_details`, `compute_routes`
-- **Web Chat (client-side):** `get_page_data`, `do_page_action`, `navigate`
+- **Web Chat (client-side):** `get_page_state`, `get_page_actions`, `get_page_data`, `do_page_action`, `navigate`
 
 A manifest-declared tool whose logical name matches a registry ID *shadows* the registry tool. Pick distinct names unless that's intentional.
 

@@ -100,9 +100,9 @@ describe("Aj prompt route list", () => {
     }
   });
 
-  it("does not carry per-page action lists (get_page_data is the source of truth)", () => {
+  it("does not carry per-page action lists (get_page_actions is the source of truth)", () => {
     const routes = section("Dashboard routes");
-    expect(routes).toContain("get_page_data");
+    expect(routes).toContain("get_page_actions");
     // Action keys are snake_case words in backticks; the route lines have none.
     const routeLines = routes.split("\n").filter((line) => line.startsWith("- "));
     for (const line of routeLines) {
@@ -233,10 +233,48 @@ describe("Aj prompt content", () => {
     );
   });
 
+  it("tells Aj what each page-reading tool is for and when to call it", () => {
+    const how = section("How you work");
+    for (const part of [
+      "`get_page_state` shows you what is on the page",
+      "`get_page_actions` lists what that page lets you do",
+      // State: often. Actions: once per page.
+      "Call `get_page_state` after navigating, before answering a question about the page, and after an action to check its result.",
+      "Call `get_page_actions` once per page, before your first `do_page_action` there",
+      "again only after navigating to a different page or when an action is rejected as unknown",
+      "calling both every time wastes its context",
+    ]) {
+      expect(how, part).toContain(part);
+    }
+    expect(section("Making changes")).toContain("`get_page_actions`");
+  });
+
+  it("no longer tells Aj to call get_page_data, a tool it does not have", () => {
+    // The one mention left is advice for the user's own agents (below).
+    for (const heading of ["How you work", "Dashboard routes", "Playbooks", "Making changes", "Your tools"]) {
+      expect(section(heading), heading).not.toContain("get_page_data");
+    }
+    expect(prompt.match(/get_page_data/g)).toHaveLength(1);
+  });
+
+  it("describes the Web Chat tools to people embedding a chat as the platform has them", () => {
+    const entry = section("Built-in tools to know cold")
+      .split("\n")
+      .find((line) => line.startsWith("**Web Chat tools"));
+    expect(entry).toBeDefined();
+    // The recommended four, in the heading; the combined read still exists.
+    expect(entry).toContain(
+      "**Web Chat tools (`get_page_state`, `get_page_actions`, `do_page_action`, `navigate`)"
+    );
+    expect(entry).toContain("`get_page_data` still exists and returns state and actions in one call");
+    expect(entry).toContain("`@ajentify/chat`");
+  });
+
   it("stays a lean briefing", () => {
     expect(prompt.length).toBeGreaterThan(9_000);
     // 14,000 until the conversation tools (list_contexts, read_context) and
-    // their playbook were added.
-    expect(prompt.length).toBeLessThan(14_500);
+    // their playbook were added; 14,500 until get_page_data became
+    // get_page_state and get_page_actions, with when to call each.
+    expect(prompt.length).toBeLessThan(15_000);
   });
 });

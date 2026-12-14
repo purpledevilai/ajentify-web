@@ -109,6 +109,65 @@ const EDIT_PROMPT_ARGS_SCHEMA = {
   properties: { edits: EDITS_SCHEMA },
 };
 
+// --- Tool ids, as Aj attaches them ------------------------------------------
+// The page data carries the tools on this draft (`attached_tools`) and not the
+// tools that could be attached: with their descriptions those were about 70 KB
+// on every read. Aj looks ids up with its `list_default_tools` and `list_tools`
+// tools, which read the same two stores as the check below.
+
+const TOOL_ID_SOURCES =
+  "Valid tool ids come from list_default_tools (built-in tools, by category) and list_tools (the organization's custom tools)";
+
+type ToolActionFailure = { ok: false; error: string };
+
+/**
+ * Refuses tool ids that are neither a built-in tool nor one of the
+ * organization's custom tools, so a mistyped or invented id is not attached
+ * silently. Returns null when every id may be attached. Ids in `attached`
+ * always pass: an agent can carry an id the dashboard no longer resolves (a
+ * built-in tool that was removed), and keeping it attaches nothing new.
+ */
+async function checkToolIds(
+  ids: string[],
+  attached: string[],
+): Promise<ToolActionFailure | null> {
+  const added = ids.filter((id) => !attached.includes(id));
+  if (added.length === 0) return null;
+  // Wait for a list that is still loading (single-flight in the stores).
+  await Promise.allSettled([
+    useToolsStore.getState().ensureLoaded(),
+    useDefaultToolsStore.getState().ensureLoaded(),
+  ]);
+  const custom = useToolsStore.getState();
+  const builtIn = useDefaultToolsStore.getState();
+  const known = new Set([
+    ...custom.data.map((t) => t.tool_id),
+    ...builtIn.data.map((t) => t.tool_id),
+  ]);
+  const unknown = [...new Set(added.filter((id) => !known.has(id)))];
+  if (unknown.length === 0) return null;
+  const quoted = unknown.map((id) => `"${id}"`).join(", ");
+  if (!custom.loaded || !builtIn.loaded) {
+    const which = !builtIn.loaded ? "the built-in tools" : "the organization's custom tools";
+    const reason = (!builtIn.loaded ? builtIn.error : custom.error) ?? null;
+    return {
+      ok: false,
+      error: `The list of ${which} could not be loaded${reason ? ` (${reason})` : ""}, so ${quoted} cannot be checked. Nothing was changed; try again.`,
+    };
+  }
+  // A custom tool's id is not its name; say so when that is the mistake.
+  const hints = unknown.flatMap((id) => {
+    const named = custom.data.filter((t) => t.name === id);
+    return named.length === 1
+      ? [` "${id}" is the name of a custom tool; its tool_id is "${named[0].tool_id}".`]
+      : [];
+  });
+  return {
+    ok: false,
+    error: `${unknown.length === 1 ? `No tool has the tool_id ${quoted}` : `No tool has these tool_ids: ${quoted}`}. Nothing was changed.${hints.join("")} ${TOOL_ID_SOURCES}; \`attached_tools\` on this page shows what is attached now.`,
+  };
+}
+
 // --- Schedules, as Aj sees and changes them --------------------------------
 // Schedules are their own resource (see AgentSchedulesSection): the actions
 // below call the API at once and never touch the agent draft. Aj learns the
@@ -556,12 +615,7 @@ export default function AgentBuilderPage() {
           model: m.model,
           model_provider: m.model_provider,
         })),
-        available_tools: [...toolsById.entries()].map(([id, t]) => ({
-          tool_id: id,
-          name: t.name,
-          source: t.source,
-          description: t.description,
-        })),
+        // No list of the tools that could be attached: see `checkToolIds`.
         attached_filesystems: attachedFilesystemIds,
         available_filesystems: filesystems.map((f) => ({
           filesystem_id: f.filesystem_id,
@@ -575,7 +629,7 @@ export default function AgentBuilderPage() {
         schedules_error: schedulesSlice.loaded ? null : schedulesSlice.error,
         default_schedule_timezone: browserTimezone(),
         note:
-          "The set_* actions, edit_prompt, the tool actions and the filesystem actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load.",
+          "The set_* actions, edit_prompt, the tool actions and the filesystem actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. `attached_tools` is the tools on this draft, with their descriptions; the tools that could be attached are not listed on this page. Find a tool_id to attach with list_default_tools (built-in tools, by category) or list_tools (the organization's custom tools); an id that is in neither is rejected. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load.",
       },
       actions: {
         set_name: {
@@ -627,12 +681,12 @@ export default function AgentBuilderPage() {
         },
         set_tools: {
           description:
-            "Replace the entire list of attached tool IDs. Use available_tools to find valid tool_id values.",
+            `Replace the entire list of attached tool IDs. ${TOOL_ID_SOURCES}; \`attached_tools\` shows what is attached now. If any new id is not a known tool, the call is rejected and nothing changes. Ids that are already attached can always be kept.`,
           argsSchema: z.toJSONSchema(ToolIdsArgs),
         },
         add_tool: {
           description:
-            "Attach a single tool by tool_id. No-op if already attached. Use available_tools to find valid tool_id values.",
+            `Attach a single tool by tool_id. No-op if already attached. ${TOOL_ID_SOURCES}; \`attached_tools\` shows what is attached now. An id that is not a known tool is rejected.`,
           argsSchema: z.toJSONSchema(SingleToolIdArgs),
         },
         remove_tool: {
@@ -745,11 +799,15 @@ export default function AgentBuilderPage() {
         }
         case "set_tools": {
           const parsed = ToolIdsArgs.parse(args);
+          const refused = await checkToolIds(parsed.tool_ids, form.tools);
+          if (refused) return refused;
           setField("tools", parsed.tool_ids);
           return { ok: true };
         }
         case "add_tool": {
           const parsed = SingleToolIdArgs.parse(args);
+          const refused = await checkToolIds([parsed.tool_id], form.tools);
+          if (refused) return refused;
           if (!form.tools.includes(parsed.tool_id)) {
             setField("tools", [...form.tools, parsed.tool_id]);
           }

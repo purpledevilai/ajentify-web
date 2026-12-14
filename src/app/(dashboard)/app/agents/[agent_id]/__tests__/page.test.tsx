@@ -223,7 +223,7 @@ describe("/app/agents/[id] — an attached tool id the dashboard cannot resolve"
     expect(draftTools()).toEqual(["get_time", "pass_event", "open_memory_window"]);
     expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
 
-    // Aj is told the same thing through get_page_data.
+    // Aj is told the same thing through get_page_state.
     expect(page.getData!().data.attached_tools).toEqual([
       { tool_id: "get_time", name: "get_time", source: "default", description: "Does get_time." },
       { tool_id: "pass_event", name: null, source: "unknown" },
@@ -494,7 +494,7 @@ describe("/app/agents/[id] — the tools Aj can attach", () => {
 });
 
 describe("/app/agents/[id] — Aj's edit_prompt page action", () => {
-  it("tells Aj the edits shape through get_page_data", async () => {
+  it("tells Aj the edits shape through get_page_actions", async () => {
     await renderPage();
 
     const { actions } = page.getData!();

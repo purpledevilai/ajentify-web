@@ -39,10 +39,15 @@ const attached = aj.tools ?? [];
 /**
  * Built-in client-side tools from the platform's registry ("Web Chat"
  * category). They are attached by id and need no manifest entry.
+ * `get_page_state` and `get_page_actions` are the two halves of the older
+ * `get_page_data`, which the platform still has and Aj no longer uses.
  */
-const BUILT_IN_WEB_CHAT_TOOLS = ["get_page_data", "do_page_action", "navigate"];
-/** Routed by `@ajentify/chat` to the page hooks, not to the shell. */
-const HANDLED_BY_PAGE_HOOKS = ["get_page_data", "do_page_action"];
+const BUILT_IN_WEB_CHAT_TOOLS = ["get_page_state", "get_page_actions", "do_page_action", "navigate"];
+/**
+ * Routed by `@ajentify/chat` (0.9.0 and later) to the page hooks, not to the
+ * shell: the first two read what the page registers with `useGetPageData`.
+ */
+const HANDLED_BY_PAGE_HOOKS = ["get_page_state", "get_page_actions", "do_page_action"];
 
 const handlerNames = Object.keys(createAjToolHandlers({ navigateTo: () => {} }));
 
@@ -51,6 +56,29 @@ describe("Aj manifest", () => {
     for (const id of [...BUILT_IN_WEB_CHAT_TOOLS, "view_docs"]) {
       expect(attached).toContain(id);
     }
+  });
+
+  it("reads a page with get_page_state and get_page_actions, not with get_page_data", () => {
+    // One call that returns the state and the whole action menu every time
+    // is what filled a conversation's context.
+    expect(attached).not.toContain("get_page_data");
+    expect(attached.slice(0, 4)).toEqual([
+      "get_page_state",
+      "get_page_actions",
+      "do_page_action",
+      "navigate",
+    ]);
+    // Built-in tool ids: the platform defines them, the manifest does not.
+    for (const id of ["get_page_state", "get_page_actions", "get_page_data"]) {
+      expect(manifest.tools, id).not.toHaveProperty(id);
+    }
+  });
+
+  it("has no handler in the chat shell for the tools the page hooks answer", () => {
+    for (const id of HANDLED_BY_PAGE_HOOKS) {
+      expect(handlerNames, id).not.toContain(id);
+    }
+    expect(handlerNames).not.toContain("get_page_data");
   });
 
   it("attaches the list tools for every resource Aj helps set up", () => {
@@ -186,6 +214,12 @@ describe("Aj prompt tool reference", () => {
     expect(aj.prompt_file).toBe("prompts/aj.md");
     expect(prompt).toContain(heading);
     expect(reference.slice(heading.length)).not.toMatch(/^# /m);
+  });
+
+  it("lists both page-reading tools and not the one they replace", () => {
+    expect(reference).toContain("- `get_page_state()`: ");
+    expect(reference).toContain("- `get_page_actions()`: ");
+    expect(reference).not.toContain("get_page_data");
   });
 
   it("lists exactly the tools attached to Aj", () => {

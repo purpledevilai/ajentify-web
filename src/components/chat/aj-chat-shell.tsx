@@ -1017,9 +1017,9 @@ export function buildDefaultToolsResult(tools: ApiDefaultTool[], args: ListDefau
 
 /**
  * Aj's client-side tools, keyed by the tool names in `ajentify.json`. Every
- * tool attached to agent `aj` except `get_page_data` / `do_page_action` (which
- * the SDK routes to the page hooks) needs a handler here; a test holds the
- * two files together.
+ * tool attached to agent `aj` except `get_page_state` / `get_page_actions` /
+ * `do_page_action` (which the SDK routes to the page hooks) needs a handler
+ * here; a test holds the two files together.
  */
 export function createAjToolHandlers(deps: {
   /** Client-side route change (the dashboard's `router.push`). */

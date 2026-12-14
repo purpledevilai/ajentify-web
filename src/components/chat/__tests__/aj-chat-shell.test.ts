@@ -1506,6 +1506,17 @@ describe("list_default_tools", () => {
     expect(full.categories[0].description).toBeNull();
   });
 
+  it("describes the Web Chat category by the recommended tools, and says get_page_data still works", () => {
+    const { description } = TOOL_CATEGORY_COPY["Web Chat"];
+    for (const id of ["get_page_state", "get_page_actions", "do_page_action", "navigate", "get_page_data"]) {
+      expect(description, id).toContain(id);
+    }
+    // The pair comes first; the combined read is the older alternative.
+    expect(description.indexOf("get_page_state")).toBeLessThan(description.indexOf("get_page_data"));
+    expect(description).toMatch(/get_page_data is the older combined read: .* still works/);
+    expect(description).toContain("useGetPageData");
+  });
+
   it("lists only the categories the API returns", () => {
     const result = buildDefaultToolsResult(
       TOOLS.filter((t) => t.category !== "Memory" && t.category !== "Events")

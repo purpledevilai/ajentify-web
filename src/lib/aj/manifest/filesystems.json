@@ -1,0 +1,169 @@
+{
+  "tools": {
+    "create_filesystem": {
+      "name": "create_filesystem",
+      "description": "Create a filesystem in the user's current organization: a persistent tree of described folders and text files that agents are given as memory. Takes effect immediately, from any page, and does not move the user to another page. Returns `filesystem` with filesystem_id, name, description and root_path, the '/<filesystem_id>' path every other filesystem tool starts from. The new filesystem is empty: add folders with create_filesystem_folder and files with write_filesystem_file. Creating it does not give it to an agent: that is the attach_filesystem action on the agent's page. A failure comes back as {ok: false, error, code} and nothing is created.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A short name the user will recognise the filesystem by, for example 'Support knowledge base'. At most 120 characters."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the filesystem holds, in a sentence or two. It is also the description of the root folder, which an agent reads first."
+          }
+        },
+        "required": ["name", "description"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "read_filesystem_path": {
+      "name": "read_filesystem_path",
+      "description": "Read a folder or a file of a filesystem, from any page. Changes nothing. A folder returns type 'folder', path, description and `children`, each with path, name, type and either description (a folder) or size_bytes (a file); at most 200 children come back per call, with child_count and next_offset. A file returns type 'file', path, `content`, size_bytes, updated_at, total_chars, offset and next_offset. At most 20,000 characters of a file come back per call: a cut ends with a line that is not part of the file, '\u2026[truncated: first N of M characters shown]', or from a later offset '\u2026[truncated: N of M characters shown, starting at offset K]'. To continue, pass next_offset as `offset`; next_offset is null when the end was reached. A failure comes back as {ok: false, error, code}, with code 'not_found' when nothing is at the path or the filesystem is not in this organization.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder or file to read. '/<filesystem_id>' is a filesystem's root folder (its root_path from list_filesystems) and '/<filesystem_id>/notes/todo.md' a file in it."
+          },
+          "offset": {
+            "type": ["integer", "null"],
+            "description": "Where to start, counting from 0: for a file the character, for a folder the index of the first child. Defaults to 0. Pass the next_offset of the previous call to continue."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "create_filesystem_folder": {
+      "name": "create_filesystem_folder",
+      "description": "Create a folder in a filesystem, with the description an agent reads to decide whether to open it. Takes effect immediately, from any page. When a folder already exists at the path its description is replaced and `created` is false; on a filesystem's root path this replaces the filesystem's description. Returns `folder` with path and description, `created`, and `parents_created` when `create_parents` made folders above it: those have an empty description, so call this tool on each of them to describe it. A failure comes back as {ok: false, error, code} and nothing changes; code 'parent_not_found' means a folder above it does not exist.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The full path of the folder, starting with the filesystem's root_path, for example '/<filesystem_id>/customers/acme'."
+          },
+          "description": {
+            "type": "string",
+            "description": "What belongs in this folder, in a sentence. An agent sees it next to the folder's name when it lists the parent folder."
+          },
+          "create_parents": {
+            "type": ["boolean", "null"],
+            "description": "Set true to also create the folders above this one that do not exist yet, with empty descriptions. Defaults to false."
+          }
+        },
+        "required": ["path", "description"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "write_filesystem_file": {
+      "name": "write_filesystem_file",
+      "description": "Write a text file in a filesystem: creates it, or replaces the whole content of a file that already exists at the path, so what was in it is lost. Takes effect immediately, from any page. Returns `file` with path, size_bytes and updated_at, and `created`, which is false when an existing file was replaced. To change part of a file use edit_filesystem_file. Never write back text that read_filesystem_path cut: the rest of the file would be lost. A file holds at most 256 KB of UTF-8 text. A failure comes back as {ok: false, error, code} and nothing is written; code 'parent_not_found' means its folder does not exist.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The full path of the file, starting with the filesystem's root_path, for example '/<filesystem_id>/notes/todo.md'. Use a .md name for markdown."
+          },
+          "content": {
+            "type": "string",
+            "description": "The whole text of the file. It replaces everything in a file that already exists at the path."
+          },
+          "create_parents": {
+            "type": ["boolean", "null"],
+            "description": "Set true to also create the folders in the path that do not exist yet, with empty descriptions. Defaults to false."
+          }
+        },
+        "required": ["path", "content"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "edit_filesystem_file": {
+      "name": "edit_filesystem_file",
+      "description": "Change part of an existing text file in a filesystem with anchored edits, without sending the whole file. Takes effect immediately, from any page. All or nothing: when one edit fails nothing is written and the result is {ok: false, error, code, details}, where code is 'target_not_found', 'ambiguous_target', 'invalid_edit' or 'empty_edits' and details.edit_index says which edit. Code 'conflict' means the file was saved by someone else in the meantime and nothing was written: call it again. Returns `file` with path, size_bytes and updated_at, and `summary`, the number of edits of each kind that were applied.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The full path of the file to edit, starting with the filesystem's root_path, for example '/<filesystem_id>/notes/todo.md'."
+          },
+          "edits": {
+            "type": "array",
+            "minItems": 1,
+            "x-ajentify-type": "edits",
+            "description": "Ordered, all-or-nothing text edits. Each target/anchor must occur EXACTLY once in the text (matching is exact, case- and whitespace-sensitive); include enough surrounding text to make it unique. A later edit may reference text produced by an earlier one.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operation"],
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "enum": ["replace", "insert_before", "insert_after", "delete"]
+                },
+                "target": {
+                  "type": "string",
+                  "description": "Exact existing text to replace or delete (replace, delete)."
+                },
+                "anchor": {
+                  "type": "string",
+                  "description": "Exact existing text to insert next to (insert_before, insert_after)."
+                },
+                "content": {
+                  "type": "string",
+                  "description": "New text (replace, insert_before, insert_after)."
+                }
+              }
+            }
+          }
+        },
+        "required": ["path", "edits"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "move_filesystem_path": {
+      "name": "move_filesystem_path",
+      "description": "Move or rename a file, or a folder with everything in it, inside one filesystem. Takes effect immediately, from any page. `destination_path` is the full new path, not the folder to move into, and nothing may exist there yet. Returns source_path, destination_path and type ('file' or 'folder'), and `parents_created` when `create_parents` made folders. Agent prompts and files that mention the old path are not rewritten. A failure comes back as {ok: false, error, code} and nothing moves; code is 'source_not_found', 'destination_exists', 'parent_not_found' or 'invalid_move'.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source_path": {
+            "type": "string",
+            "description": "The file or folder to move, starting with the filesystem's root_path, for example '/<filesystem_id>/notes/todo.md'."
+          },
+          "destination_path": {
+            "type": "string",
+            "description": "The full new path in the same filesystem, for example '/<filesystem_id>/archive/todo.md'. Changing only the last part renames."
+          },
+          "create_parents": {
+            "type": ["boolean", "null"],
+            "description": "Set true to also create the folders of the destination that do not exist yet, with empty descriptions. Defaults to false."
+          }
+        },
+        "required": ["source_path", "destination_path"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    }
+  },
+  "prompt_reference": [
+    "- `create_filesystem(name, description)`: create an empty filesystem, at once and from any page. Returns its id and its root path, which the other filesystem tools start from.",
+    "- `read_filesystem_path(path, offset?)`: a folder's description and children, or a file's text. A long file is cut and marked, and the result says where to continue.",
+    "- `create_filesystem_folder(path, description, create_parents?)`: create a folder, or replace the description of one that exists.",
+    "- `write_filesystem_file(path, content, create_parents?)`: create a file, or replace the whole content of one that exists.",
+    "- `edit_filesystem_file(path, edits)`: change part of a file with anchored edits, all or nothing.",
+    "- `move_filesystem_path(source_path, destination_path, create_parents?)`: move or rename a file or a folder inside one filesystem."
+  ]
+}

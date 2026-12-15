@@ -1,6 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ApiAgent, ApiDefaultTool, ApiSchedule, ApiTool } from "@/types/api";
+import type {
+  ApiAgent,
+  ApiDefaultTool,
+  ApiFilesystem,
+  ApiIntegration,
+  ApiIntegrationType,
+  ApiLLMModel,
+  ApiMcpConnection,
+  ApiPhoneNumber,
+  ApiSchedule,
+  ApiTool,
+} from "@/types/api";
 
 // --- next/navigation -------------------------------------------------------
 const router = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() };
@@ -65,9 +76,13 @@ vi.mock("@/components/blocks/agent-chat-session-dialog", () => ({
 vi.mock("@/components/blocks/agent-voice-session-dialog", () => ({
   AgentVoiceSessionDialog: () => null,
 }));
-vi.mock("@/components/blocks/realtime-voice-selector", () => ({
-  RealtimeVoiceSelector: () => null,
-}));
+// Only the picker is replaced: `REALTIME_VOICES`, the list it offers and
+// `set_realtime_voice` accepts, is the real one.
+vi.mock("@/components/blocks/realtime-voice-selector", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/blocks/realtime-voice-selector")>();
+  return { ...actual, RealtimeVoiceSelector: () => null };
+});
 
 // --- API (the real stores sit on top of this) --------------------------------
 const listAgents = vi.fn();
@@ -89,11 +104,29 @@ vi.mock("@/lib/api/tools", () => ({
 vi.mock("@/lib/api/parameter-definitions", () => ({
   pdApi: { list: async () => ({ parameter_definitions: [] }) },
 }));
+const listModels = vi.fn();
 vi.mock("@/lib/api/models", () => ({
-  modelsApi: { list: async () => ({ models: [] }) },
+  modelsApi: { list: (...a: unknown[]) => listModels(...a) },
 }));
+const listMcpConnections = vi.fn();
 vi.mock("@/lib/api/mcp-connections", () => ({
-  mcpConnectionsApi: { list: async () => ({ mcp_connections: [] }) },
+  mcpConnectionsApi: { list: (...a: unknown[]) => listMcpConnections(...a) },
+}));
+const listIntegrations = vi.fn();
+const listIntegrationTypes = vi.fn();
+vi.mock("@/lib/api/integrations", () => ({
+  integrationsApi: {
+    list: (...a: unknown[]) => listIntegrations(...a),
+    listTypes: (...a: unknown[]) => listIntegrationTypes(...a),
+  },
+}));
+const listPhoneNumbers = vi.fn();
+const updatePhoneNumber = vi.fn();
+vi.mock("@/lib/api/phone-numbers", () => ({
+  phoneNumbersApi: {
+    listByOrg: (...a: unknown[]) => listPhoneNumbers(...a),
+    update: (...a: unknown[]) => updatePhoneNumber(...a),
+  },
 }));
 vi.mock("@/lib/api/filesystems", () => ({
   filesystemsApi: { list: async () => ({ filesystems: [] }) },
@@ -117,9 +150,19 @@ import AgentBuilderPage from "../page";
 import { useAgentBuilderStore } from "@/lib/stores/agent-builder-store";
 import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useDefaultToolsStore } from "@/lib/stores/default-tools-store";
+import { useFilesystemsStore } from "@/lib/stores/filesystems-store";
+import {
+  useIntegrationsStore,
+  useIntegrationTypesStore,
+} from "@/lib/stores/integrations-store";
+import { useMcpConnectionsStore } from "@/lib/stores/mcp-connections-store";
+import { useModelsStore } from "@/lib/stores/models-store";
 import { useOrgStore } from "@/lib/stores/org-store";
+import { phoneNumbersActions, usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
 import { useSchedulesStore } from "@/lib/stores/schedules-store";
 import { useToolsStore } from "@/lib/stores/tools-store";
+import { REALTIME_VOICES } from "@/components/blocks/realtime-voice-selector";
+import { buildIntegrationSnippet } from "@/lib/integrations/snippet";
 
 const PROMPT = [
   "You are a support bot for Acme.",
@@ -180,17 +223,34 @@ beforeEach(() => {
   createSchedule.mockReset();
   updateSchedule.mockReset();
   deleteSchedule.mockReset();
+  listModels.mockReset();
+  listMcpConnections.mockReset();
+  listIntegrations.mockReset();
+  listIntegrationTypes.mockReset();
+  listPhoneNumbers.mockReset();
+  updatePhoneNumber.mockReset();
   schedulesSection.real = false;
   useAgentsStore.getState().reset();
   useToolsStore.getState().reset();
   useDefaultToolsStore.getState().reset();
   useAgentBuilderStore.getState().reset();
   useSchedulesStore.getState().reset();
+  useModelsStore.getState().reset();
+  useMcpConnectionsStore.getState().reset();
+  useIntegrationsStore.getState().reset();
+  useIntegrationTypesStore.getState().reset();
+  usePhoneNumbersStore.getState().reset();
+  useFilesystemsStore.getState().reset();
   useOrgStore.setState({ activeOrgId: "o1" });
   listAgents.mockResolvedValue({ agents: [SUPPORT] });
   listTools.mockResolvedValue({ tools: [] });
   listDefaultTools.mockResolvedValue({ tools: [] });
   listSchedules.mockResolvedValue({ schedules: [] });
+  listModels.mockResolvedValue({ models: [] });
+  listMcpConnections.mockResolvedValue({ mcp_connections: [] });
+  listIntegrations.mockResolvedValue({ integrations: [] });
+  listIntegrationTypes.mockResolvedValue({ types: [] });
+  listPhoneNumbers.mockResolvedValue({ phone_numbers: [] });
 });
 
 describe("/app/agents/[id] — an attached tool id the dashboard cannot resolve", () => {
@@ -357,10 +417,13 @@ describe("/app/agents/[id] — the tools Aj can attach", () => {
     expect(sent).not.toContain("built_in_tool_4");
     expect(sent).not.toContain(CUSTOM[1].tool_id);
 
-    // An agent with a short prompt and five tools: about 5,200 characters of
-    // data and 16,600 with the actions. With `available_tools` it was 89,900.
+    // An agent with a short prompt and five tools: about 6,800 characters of
+    // data and 21,600 with the actions. With `available_tools` it was 89,900.
+    // (5,200 and 16,600 before the MCP connection, realtime voice and
+    // integration actions: they are 3,400 of the difference, the realtime
+    // voices and the longer note most of the rest.)
     expect(JSON.stringify(result.data).length).toBeLessThan(8_000);
-    expect(sent.length).toBeLessThan(20_000);
+    expect(sent.length).toBeLessThan(24_000);
   });
 
   it("tells Aj where tool ids come from instead", async () => {
@@ -394,6 +457,54 @@ describe("/app/agents/[id] — the tools Aj can attach", () => {
     ).toEqual({ ok: true });
     expect(draftTools()).toEqual(["built_in_tool_9", CUSTOM[2].tool_id]);
     expect(await doPageAction("set_tools", { tool_ids: [] })).toEqual({ ok: true });
+    expect(draftTools()).toEqual([]);
+  });
+
+  it("builds on the previous tool or filesystem action when several arrive before a re-render", async () => {
+    const FS_ID = "4a926872-2bef-426e-b2f7-721610a761df";
+    useFilesystemsStore.setState({
+      data: [
+        {
+          filesystem_id: FS_ID,
+          org_id: "o1",
+          name: "Company brain",
+          description: "Policies and FAQs",
+          created_at: 1,
+          updated_at: 1,
+        },
+      ],
+      loaded: true,
+    });
+    await renderWithCatalogue();
+
+    // Same handler for every call, as when Aj makes them in one turn: none
+    // may start from the draft an earlier one was rendered with.
+    const handler = page.doAction!;
+    await handler("add_tool", { tool_id: "built_in_tool_57" });
+    await handler("add_tool", { tool_id: "built_in_tool_58" });
+    await handler("remove_tool", { tool_id: "built_in_tool_0" });
+    const kept = [...ATTACHED.slice(1), "built_in_tool_57", "built_in_tool_58"];
+    expect(draftTools()).toEqual(kept);
+
+    await handler("edit_prompt", {
+      edits: [{ operation: "replace", target: "Tone: formal.", content: "Tone: friendly." }],
+    });
+    await handler("attach_filesystem", { filesystem_id: FS_ID });
+    expect(draftPrompt()).toContain("Tone: friendly.");
+    expect(draftPrompt()).toContain(`/${FS_ID}`);
+    // The Filesystem tools (every sixth of the catalogue) join what was there.
+    expect(draftTools()!.slice(0, kept.length)).toEqual(kept);
+    expect(draftTools()).toContain("built_in_tool_10");
+
+    await handler("edit_prompt", {
+      edits: [{ operation: "replace", target: "Tone: friendly.", content: "Tone: playful." }],
+    });
+    await handler("detach_filesystem", { filesystem_id: FS_ID });
+    expect(draftPrompt()).toBe(PROMPT.replace("Tone: formal.", "Tone: playful."));
+
+    // set_tools checks new ids against what is attached now, not at render.
+    await handler("set_tools", { tool_ids: [] });
+    expect(await handler("set_tools", { tool_ids: ["pass_event"] })).toMatchObject({ ok: false });
     expect(draftTools()).toEqual([]);
   });
 
@@ -1176,6 +1287,13 @@ describe("/app/agents/[id] — Aj's schedule page actions", () => {
     // Still there: Aj's call deleted nothing.
     expect(deleteSchedule).not.toHaveBeenCalled();
     expect(schedulesForAj().map((s) => s.schedule_id)).toEqual(["s_digest", "s_keep"]);
+    // Aj can see the dialog it opened, and what it is waiting for.
+    expect(page.getData!().data.open_dialog).toEqual({
+      kind: "delete_schedule",
+      schedule_id: "s_digest",
+      schedule: "Daily at 09:00 (Australia/Melbourne)",
+      waiting_for: "The user confirms or cancels in the dialog. Nothing is deleted until they confirm.",
+    });
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
@@ -1183,16 +1301,20 @@ describe("/app/agents/[id] — Aj's schedule page actions", () => {
     expect(deleteSchedule).toHaveBeenCalledWith("s_digest");
     await waitFor(() => expect(schedulesForAj().map((s) => s.schedule_id)).toEqual(["s_keep"]));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(page.getData!().data.open_dialog).toBeNull();
   });
 
   it("delete_schedule deletes nothing when the user cancels", async () => {
     await renderWithSchedules([schedule()]);
+    expect(page.getData!().data.open_dialog).toBeNull();
 
     await doPageAction("delete_schedule", { schedule_id: "s_digest" });
     const dialog = await screen.findByRole("dialog");
+    expect(page.getData!().data.open_dialog).toMatchObject({ kind: "delete_schedule" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(page.getData!().data.open_dialog).toBeNull();
     expect(deleteSchedule).not.toHaveBeenCalled();
     expect(schedulesForAj()).toEqual([DIGEST_FOR_AJ]);
     expect(storedSchedules()).toHaveLength(1);
@@ -1250,5 +1372,1245 @@ describe("/app/agents/[id] — Aj's schedule page actions", () => {
         },
       ]),
     );
+  });
+});
+
+// --- MCP connections, the realtime voice, integrations and phone numbers ------
+
+/** A connection as the API returns it: OAuth material, a key in the URL, and
+ *  the full definition of every selected tool. */
+function mcpConnection(over: Partial<ApiMcpConnection> = {}): ApiMcpConnection {
+  return {
+    mcp_connection_id: "mcp_linear",
+    org_id: "o1",
+    name: "Linear",
+    mcp_url: "https://mcp.linear.app/sse?key=SECRET-IN-URL",
+    requires_auth: true,
+    access_token: "ACCESS-TOKEN",
+    refresh_token: "REFRESH-TOKEN",
+    token_endpoint: "https://mcp.linear.app/oauth/token",
+    client_id: "CLIENT-ID",
+    issuer: "https://mcp.linear.app",
+    selected_tools: [
+      {
+        name: "search_issues",
+        description: "MCPDESC: Search the workspace's issues by text.",
+        input_schema: { type: "object", properties: { query: { type: "string" } } },
+      },
+      {
+        name: "create_issue",
+        description: "MCPDESC: Create an issue in a team.",
+        input_schema: { type: "object", properties: { title: { type: "string" } } },
+      },
+    ],
+    created_at: 1,
+    updated_at: 1,
+    ...over,
+  };
+}
+
+const llm = (model: string, over: Partial<ApiLLMModel> = {}): ApiLLMModel => ({
+  model,
+  model_provider: "openai",
+  input_token_cost: 1,
+  output_token_cost: 2,
+  context_window_size: 128_000,
+  ...over,
+});
+
+const INTEGRATION_TYPES: ApiIntegrationType[] = [
+  { type: "gmail", provider: "google", label: "Gmail", resource: "gmail", access_options: ["read", "write"] },
+  { type: "google_calendar", provider: "google", label: "Google Calendar", resource: "calendar", access_options: ["read", "write"] },
+  { type: "google_sheets", provider: "google", label: "Google Sheets", resource: "sheets", access_options: ["read", "write"] },
+  { type: "google_docs", provider: "google", label: "Google Docs", resource: "docs", access_options: ["read", "write"] },
+  { type: "google_drive", provider: "google", label: "Google Drive", resource: "drive", access_options: ["read", "write"] },
+  { type: "outlook", provider: "microsoft", label: "Outlook", resource: "outlook", access_options: ["read", "write"] },
+];
+
+function integration(over: Partial<ApiIntegration> = {}): ApiIntegration {
+  return {
+    integration_id: "4a926872-2bef-426e-b2f7-721610a761df",
+    org_id: "o1",
+    type: "gmail",
+    provider: "google",
+    account: "jane@example.com",
+    granted_scopes: [
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/gmail.modify",
+    ],
+    access: ["read", "write"],
+    status: "active",
+    created_at: 1_700_000_000,
+    updated_at: 1_700_000_000,
+    ...over,
+  };
+}
+
+function phoneNumber(over: Partial<ApiPhoneNumber> = {}): ApiPhoneNumber {
+  return {
+    phone_number_id: "pn_support",
+    org_id: "o1",
+    phone_number: "+61400000001",
+    provider: "twilio",
+    ownership: "byo",
+    agent_id: "a_support",
+    friendly_name: "Support line",
+    twilio_account_sid: "AC-ACCOUNT-SID",
+    twilio_phone_number_sid: "PN-NUMBER-SID",
+    has_twilio_auth_token: true,
+    created_by: "u_keanu",
+    created_at: 1,
+    updated_at: 1,
+    ...over,
+  };
+}
+
+const builtInTool = (tool_id: string, category: string): ApiDefaultTool => ({
+  tool_id,
+  name: tool_id,
+  description: `Does ${tool_id}.`,
+  parameters: { type: "object", properties: { integration_id: { type: "string" } } },
+  category,
+});
+
+/** The server's answer to an agent update: the agent with the patch applied. */
+const serverSavesAgent = (agent: ApiAgent = SUPPORT) =>
+  updateAgent.mockImplementation(async (_id: string, patch: Partial<ApiAgent>) => ({
+    ...agent,
+    ...patch,
+  }));
+
+type ActionResult = { ok: boolean; error: string; note?: string } & Record<string, unknown>;
+const callAction = async (key: string, args: Record<string, unknown>) =>
+  (await doPageAction(key, args)) as ActionResult;
+
+describe("/app/agents/[id] — Aj attaches MCP connections", () => {
+  const LINEAR = mcpConnection();
+  const NOTION = mcpConnection({
+    mcp_connection_id: "mcp_notion",
+    name: "Notion",
+    mcp_url: "https://mcp.notion.com/mcp",
+    requires_auth: false,
+    access_token: null,
+    refresh_token: null,
+    token_endpoint: null,
+    client_id: null,
+    issuer: null,
+    selected_tools: [],
+  });
+  const LINEAR_FOR_AJ = {
+    mcp_connection_id: "mcp_linear",
+    name: "Linear",
+    mcp_host: "mcp.linear.app",
+    selected_tool_count: 2,
+    selected_tool_names: "search_issues, create_issue",
+  };
+  const NOTION_FOR_AJ = {
+    mcp_connection_id: "mcp_notion",
+    name: "Notion",
+    mcp_host: "mcp.notion.com",
+    selected_tool_count: 0,
+    selected_tool_names: "",
+  };
+  const draftConnections = () => useAgentBuilderStore.getState().form?.mcp_connections;
+
+  async function renderWithConnections(
+    rows: ApiMcpConnection[] = [LINEAR, NOTION],
+    agent: ApiAgent = SUPPORT,
+  ) {
+    listAgents.mockResolvedValue({ agents: [agent] });
+    listMcpConnections.mockResolvedValue({ mcp_connections: rows });
+    await renderPage();
+    await waitFor(() =>
+      expect(page.getData!().data.available_mcp_connections).toHaveLength(Math.min(rows.length, 50)),
+    );
+  }
+
+  it("shows Aj the organization's connections and which are on the draft, without credentials", async () => {
+    await renderWithConnections([LINEAR, NOTION], { ...SUPPORT, mcp_connections: ["mcp_notion"] });
+
+    const { data } = page.getData!();
+    expect(data.attached_mcp_connections).toEqual(["mcp_notion"]);
+    expect(data.available_mcp_connections).toEqual([LINEAR_FOR_AJ, NOTION_FOR_AJ]);
+    expect(data).not.toHaveProperty("available_mcp_connections_total");
+    // What Aj receives is this as JSON: the host of the URL only, the names of
+    // the tools only, and nothing of the OAuth grant.
+    const sent = JSON.stringify(page.getData!());
+    expect(sent).not.toMatch(
+      /ACCESS-TOKEN|REFRESH-TOKEN|CLIENT-ID|SECRET-IN-URL|oauth\/token|MCPDESC|input_schema|access_token/,
+    );
+  });
+
+  it("attaches a connection to the draft, as the switch does, and save stores it", async () => {
+    serverSavesAgent();
+    await renderWithConnections();
+
+    expect(await doPageAction("attach_mcp_connection", { mcp_connection_id: "mcp_linear" })).toEqual({
+      ok: true,
+      changed: true,
+      mcp_connection: LINEAR_FOR_AJ,
+    });
+
+    expect(draftConnections()).toEqual(["mcp_linear"]);
+    await waitFor(() => expect(page.getData!().data.is_dirty).toBe(true));
+    expect(page.getData!().data.attached_mcp_connections).toEqual(["mcp_linear"]);
+    // The switch a person uses shows what Aj did.
+    expect(screen.getByRole("switch", { name: "Attach Linear" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: "Attach Notion" })).toHaveAttribute("aria-checked", "false");
+    expect(updateAgent).not.toHaveBeenCalled();
+
+    expect(await doPageAction("save", {})).toEqual({
+      ok: true,
+      saved: true,
+      saved_fields: ["mcp_connections"],
+    });
+    expect(updateAgent).toHaveBeenCalledWith("a_support", { mcp_connections: ["mcp_linear"] });
+  });
+
+  it("shows Aj a connection the user attached with the switch", async () => {
+    await renderWithConnections();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Attach Notion" }));
+
+    await waitFor(() =>
+      expect(page.getData!().data.attached_mcp_connections).toEqual(["mcp_notion"]),
+    );
+    expect(await doPageAction("detach_mcp_connection", { mcp_connection_id: "mcp_notion" })).toEqual({
+      ok: true,
+      changed: true,
+      mcp_connection_id: "mcp_notion",
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: "Attach Notion" })).toHaveAttribute("aria-checked", "false"),
+    );
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("says so when the connection is attached already or has no tools selected", async () => {
+    await renderWithConnections([LINEAR, NOTION], { ...SUPPORT, mcp_connections: ["mcp_linear"] });
+
+    expect(await doPageAction("attach_mcp_connection", { mcp_connection_id: " mcp_linear " })).toEqual({
+      ok: true,
+      changed: false,
+      mcp_connection: LINEAR_FOR_AJ,
+      note: "It was attached to the draft already.",
+    });
+    expect(draftConnections()).toEqual(["mcp_linear"]);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+
+    const empty = await callAction("attach_mcp_connection", { mcp_connection_id: "mcp_notion" });
+    expect(empty).toMatchObject({ ok: true, changed: true, mcp_connection: NOTION_FOR_AJ });
+    expect(empty.note).toContain("no tools selected");
+    expect(empty.note).toContain("set_mcp_connection_tools");
+    expect(draftConnections()).toEqual(["mcp_linear", "mcp_notion"]);
+  });
+
+  it("rejects an id that is not one of the organization's connections", async () => {
+    await renderWithConnections();
+
+    expect(await doPageAction("attach_mcp_connection", { mcp_connection_id: "mcp_github" })).toEqual({
+      ok: false,
+      error:
+        'No MCP connection of this organization has the mcp_connection_id "mcp_github". Nothing was changed. Use an id from `available_mcp_connections` in the page state or from list_mcp_connections.',
+    });
+    // A connection's name is the likeliest wrong value.
+    const byName = await callAction("attach_mcp_connection", { mcp_connection_id: "Linear" });
+    expect(byName.ok).toBe(false);
+    expect(byName.error).toContain(
+      '"Linear" is the name of a connection; its mcp_connection_id is "mcp_linear".',
+    );
+    // Detaching an id that is neither attached nor a connection is the same mistake.
+    const detached = await callAction("detach_mcp_connection", { mcp_connection_id: "mcp_github" });
+    expect(detached.ok).toBe(false);
+    expect(detached.error).toContain('No MCP connection of this organization has the mcp_connection_id "mcp_github"');
+
+    expect(draftConnections()).toEqual([]);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("does not call an id unknown when the connections failed to load", async () => {
+    await renderWithConnections();
+    act(() => useMcpConnectionsStore.getState().reset());
+    listMcpConnections.mockRejectedValue(new Error("Network down"));
+
+    expect(await doPageAction("attach_mcp_connection", { mcp_connection_id: "mcp_linear" })).toEqual({
+      ok: false,
+      error:
+        "The organization's MCP connections could not be loaded (Network down), so the mcp_connection_id cannot be checked. Nothing was changed; try again.",
+    });
+    expect(draftConnections()).toEqual([]);
+
+    // The check loads the list again, so the retry works once the API does.
+    listMcpConnections.mockResolvedValue({ mcp_connections: [LINEAR, NOTION] });
+    expect(await doPageAction("attach_mcp_connection", { mcp_connection_id: "mcp_linear" })).toMatchObject({
+      ok: true,
+      changed: true,
+    });
+  });
+
+  it("detaches a connection, including one the organization no longer has", async () => {
+    await renderWithConnections([LINEAR, NOTION], {
+      ...SUPPORT,
+      mcp_connections: ["mcp_linear", "mcp_deleted"],
+    });
+
+    expect(await doPageAction("detach_mcp_connection", { mcp_connection_id: "mcp_deleted" })).toEqual({
+      ok: true,
+      changed: true,
+      mcp_connection_id: "mcp_deleted",
+    });
+    await waitFor(() => expect(draftConnections()).toEqual(["mcp_linear"]));
+    expect(await doPageAction("detach_mcp_connection", { mcp_connection_id: "mcp_linear" })).toEqual({
+      ok: true,
+      changed: true,
+      mcp_connection_id: "mcp_linear",
+    });
+    await waitFor(() => expect(draftConnections()).toEqual([]));
+    await waitFor(() => expect(page.getData!().data.is_dirty).toBe(true));
+    // The connection itself is untouched.
+    expect(useMcpConnectionsStore.getState().data).toHaveLength(2);
+
+    // Not attached: nothing to do, and it says so.
+    expect(await doPageAction("detach_mcp_connection", { mcp_connection_id: "mcp_notion" })).toEqual({
+      ok: true,
+      changed: false,
+      mcp_connection_id: "mcp_notion",
+      note: "It was not attached to the draft.",
+    });
+  });
+
+  it("attaches two connections through the same handler, before a re-render", async () => {
+    await renderWithConnections();
+
+    // Same handler for every call, as when Aj makes them in one turn: the
+    // second must not start from the draft the first one was rendered with.
+    const handler = page.doAction!;
+    await handler("attach_mcp_connection", { mcp_connection_id: "mcp_linear" });
+    await handler("attach_mcp_connection", { mcp_connection_id: "mcp_notion" });
+    expect(draftConnections()).toEqual(["mcp_linear", "mcp_notion"]);
+    await handler("detach_mcp_connection", { mcp_connection_id: "mcp_linear" });
+    expect(draftConnections()).toEqual(["mcp_notion"]);
+  });
+
+  it("refuses arguments it cannot use", async () => {
+    await renderWithConnections();
+
+    for (const action of ["attach_mcp_connection", "detach_mcp_connection"]) {
+      const missing = await callAction(action, {});
+      expect(missing.ok).toBe(false);
+      expect(missing.error).toContain("Invalid arguments");
+      const extra = await callAction(action, { mcp_connection_id: "mcp_linear", name: "Linear" });
+      expect(extra.ok).toBe(false);
+      expect(extra.error).toContain("name");
+    }
+    expect(draftConnections()).toEqual([]);
+  });
+
+  it("tells Aj these are draft changes, with a schema for the id", async () => {
+    await renderWithConnections();
+
+    const { data, actions } = page.getData!();
+    for (const action of [actions.attach_mcp_connection, actions.detach_mcp_connection]) {
+      expect(action.description).toContain("Only changes the draft; call save.");
+      const schema = JSON.parse(JSON.stringify(action.argsSchema));
+      expect(schema.required).toEqual(["mcp_connection_id"]);
+      expect(schema.additionalProperties).toBe(false);
+      expect(schema.properties.mcp_connection_id.description).toContain("available_mcp_connections");
+    }
+    expect(String(data.note)).toContain("the MCP connection actions and the integration actions only change the draft");
+    expect(String(data.note)).toContain("attach_mcp_connection / detach_mcp_connection");
+  });
+
+  it("cuts a long list at 50 rows, keeping the attached connections in it", async () => {
+    const many = Array.from({ length: 80 }, (_, i) =>
+      mcpConnection({ mcp_connection_id: `mcp_${i}`, name: `Server ${i}` }),
+    );
+    await renderWithConnections(many, { ...SUPPORT, mcp_connections: ["mcp_79", "mcp_3"] });
+
+    const { data } = page.getData!();
+    const shown = (data.available_mcp_connections as Array<{ mcp_connection_id: string }>).map(
+      (c) => c.mcp_connection_id,
+    );
+    expect(shown).toHaveLength(50);
+    expect(shown.slice(0, 3)).toEqual(["mcp_3", "mcp_79", "mcp_0"]);
+    expect(data.available_mcp_connections_total).toBe(80);
+    expect(String(data.note)).toContain("shows its first 50 rows only");
+    // A connection that is not shown can still be attached by its id.
+    expect(shown).not.toContain("mcp_70");
+    expect(await doPageAction("attach_mcp_connection", { mcp_connection_id: "mcp_70" })).toMatchObject({
+      ok: true,
+      changed: true,
+    });
+  });
+});
+
+describe("/app/agents/[id] — Aj's set_realtime_voice page action", () => {
+  const MODELS = [
+    llm("gpt-5"),
+    llm("gpt-realtime", { is_realtime: true }),
+    llm("gpt-3.5-turbo", { is_decommissioned: true }),
+  ];
+  const VOICE_AGENT: ApiAgent = { ...SUPPORT, model_id: "gpt-realtime" };
+  const draftVoice = () => useAgentBuilderStore.getState().form?.realtime_voice;
+
+  async function renderWithModels(agent: ApiAgent = VOICE_AGENT) {
+    listAgents.mockResolvedValue({ agents: [agent] });
+    listModels.mockResolvedValue({ models: MODELS });
+    await renderPage();
+    await waitFor(() => expect(page.getData!().data.available_models).toHaveLength(2));
+  }
+
+  it("shows Aj which models are realtime and the voices the picker offers", async () => {
+    await renderWithModels();
+
+    const { data, actions } = page.getData!();
+    // The decommissioned model is left out, as before.
+    expect(data.available_models).toEqual([
+      { model: "gpt-5", model_provider: "openai", is_realtime: false },
+      { model: "gpt-realtime", model_provider: "openai", is_realtime: true },
+    ]);
+    expect(data.available_realtime_voices).toEqual(
+      REALTIME_VOICES.map((v) => ({ value: v.id, description: v.description })),
+    );
+    expect(data.available_realtime_voices).toHaveLength(10);
+
+    const schema = JSON.parse(JSON.stringify(actions.set_realtime_voice.argsSchema));
+    expect(schema.required).toEqual(["value"]);
+    expect(schema.additionalProperties).toBe(false);
+    expect(JSON.stringify(schema.properties.value)).toContain('"alloy"');
+    for (const voice of REALTIME_VOICES) {
+      expect(JSON.stringify(schema.properties.value)).toContain(`"${voice.id}"`);
+    }
+    expect(actions.set_realtime_voice.description).toContain("Only changes the draft; call save.");
+    expect(actions.set_realtime_voice.description).toContain("not a realtime model");
+  });
+
+  it("sets the draft's realtime voice, and save stores it", async () => {
+    serverSavesAgent(VOICE_AGENT);
+    await renderWithModels();
+
+    expect(await doPageAction("set_realtime_voice", { value: "sage" })).toEqual({
+      ok: true,
+      changed: true,
+      realtime_voice: "sage",
+    });
+    expect(draftVoice()).toBe("sage");
+    await waitFor(() => expect(page.getData!().data.is_dirty).toBe(true));
+    expect((page.getData!().data.draft as { realtime_voice: string }).realtime_voice).toBe("sage");
+
+    expect(await doPageAction("save", {})).toEqual({
+      ok: true,
+      saved: true,
+      saved_fields: ["realtime_voice"],
+    });
+    expect(updateAgent).toHaveBeenCalledWith("a_support", { realtime_voice: "sage" });
+  });
+
+  it("takes a voice however it is capitalised, and null to clear the choice", async () => {
+    await renderWithModels({ ...VOICE_AGENT, realtime_voice: "coral" });
+
+    expect(await doPageAction("set_realtime_voice", { value: " Cedar " })).toEqual({
+      ok: true,
+      changed: true,
+      realtime_voice: "cedar",
+    });
+    await waitFor(() => expect(draftVoice()).toBe("cedar"));
+    expect(await doPageAction("set_realtime_voice", { value: "cedar" })).toEqual({
+      ok: true,
+      changed: false,
+      realtime_voice: "cedar",
+    });
+    // The picker clears the choice when the selected voice is clicked again.
+    expect(await doPageAction("set_realtime_voice", { value: null })).toEqual({
+      ok: true,
+      changed: true,
+      realtime_voice: null,
+    });
+    expect(draftVoice()).toBeNull();
+  });
+
+  it("rejects a voice the picker does not offer, and names the ones it does", async () => {
+    await renderWithModels();
+
+    expect(await doPageAction("set_realtime_voice", { value: "nova" })).toEqual({
+      ok: false,
+      error:
+        '"nova" is not a realtime voice. Nothing was changed. `value` must be one of alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar (`available_realtime_voices` describes them), or null to clear the choice.',
+    });
+    // An ElevenLabs voice id belongs to set_voice_id, not here.
+    expect(await doPageAction("set_realtime_voice", { value: "21m00Tcm4TlvDq8ikWAM" })).toMatchObject({
+      ok: false,
+    });
+    for (const args of [{}, { value: "" }, { value: 3 }, { value: "sage", preview: true }]) {
+      expect(await doPageAction("set_realtime_voice", args)).toMatchObject({ ok: false });
+    }
+    expect(draftVoice()).toBeNull();
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("rejects it when the draft's model is not a realtime model, and says what to do", async () => {
+    await renderWithModels({ ...SUPPORT, model_id: "gpt-5" });
+
+    expect(await doPageAction("set_realtime_voice", { value: "sage" })).toEqual({
+      ok: false,
+      error:
+        'The draft\'s model "gpt-5" is not a realtime model, so it has no realtime voice. Nothing was changed. Set a realtime model first with set_model_id (a model with `is_realtime` true in `available_models`), then call this again.',
+    });
+    expect(await doPageAction("set_realtime_voice", { value: null })).toMatchObject({ ok: false });
+    expect(draftVoice()).toBeNull();
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("rejects it when the draft has no model, or one the dashboard does not list", async () => {
+    await renderWithModels(SUPPORT);
+
+    const noModel = await callAction("set_realtime_voice", { value: "sage" });
+    expect(noModel.ok).toBe(false);
+    expect(noModel.error).toContain("The draft has no model");
+    expect(noModel.error).toContain("set_model_id");
+
+    await doPageAction("set_model_id", { value: "gpt-made-up" });
+    const unlisted = await callAction("set_realtime_voice", { value: "sage" });
+    expect(unlisted.ok).toBe(false);
+    expect(unlisted.error).toContain('"gpt-made-up" is not a realtime model');
+    expect(draftVoice()).toBeNull();
+  });
+
+  it("follows a change of model made through the same handler, before a re-render", async () => {
+    await renderWithModels({ ...SUPPORT, model_id: "gpt-5" });
+
+    const handler = page.doAction!;
+    await handler("set_model_id", { value: "gpt-realtime" });
+    expect(await handler("set_realtime_voice", { value: "echo" })).toEqual({
+      ok: true,
+      changed: true,
+      realtime_voice: "echo",
+    });
+    expect(draftVoice()).toBe("echo");
+    // And back: the voice is refused again once the draft is on a chat model.
+    await handler("set_model_id", { value: "gpt-5" });
+    expect(await handler("set_realtime_voice", { value: "ash" })).toMatchObject({ ok: false });
+    expect(draftVoice()).toBe("echo");
+  });
+
+  it("does not call the model non-realtime when the models failed to load", async () => {
+    await renderWithModels();
+    act(() => useModelsStore.getState().reset());
+    listModels.mockRejectedValue(new Error("Network down"));
+
+    expect(await doPageAction("set_realtime_voice", { value: "sage" })).toEqual({
+      ok: false,
+      error:
+        'The list of models could not be loaded (Network down), so it cannot be checked that "gpt-realtime" is a realtime model. Nothing was changed; try again.',
+    });
+    expect(draftVoice()).toBeNull();
+  });
+});
+
+describe("/app/agents/[id] — Aj wires in integrations", () => {
+  const GMAIL = integration();
+  const CALENDAR = integration({
+    integration_id: "11111111-2222-3333-4444-555555555555",
+    type: "google_calendar",
+    granted_scopes: ["https://www.googleapis.com/auth/calendar.readonly"],
+    access: ["read"],
+  });
+  const OUTLOOK = integration({
+    integration_id: "99999999-8888-7777-6666-555555555555",
+    type: "outlook",
+    provider: "microsoft",
+    account: "sam@contoso.com",
+    granted_scopes: ["https://graph.microsoft.com/Mail.ReadWrite"],
+    status: "needs_reauth",
+  });
+  const GMAIL_FOR_AJ = {
+    integration_id: GMAIL.integration_id,
+    type: "gmail",
+    product: "Gmail",
+    account: "jane@example.com",
+    access: ["read", "write"],
+    status: "active",
+  };
+  const GMAIL_TOOLS = ["list_emails", "get_email", "send_email", "trash_email"];
+  const CALENDAR_TOOLS = ["list_calendar_events", "create_calendar_event"];
+  const OUTLOOK_TOOLS = ["list_outlook_messages", "send_outlook_message"];
+  const DEFAULT_TOOLS = [
+    builtInTool("get_time", "Utility"),
+    ...GMAIL_TOOLS.map((id) => builtInTool(id, "Gmail")),
+    ...CALENDAR_TOOLS.map((id) => builtInTool(id, "Google Calendar")),
+    ...OUTLOOK_TOOLS.map((id) => builtInTool(id, "Outlook")),
+  ];
+  const GMAIL_PARAGRAPH = buildIntegrationSnippet(GMAIL, "Gmail");
+  const CALENDAR_PARAGRAPH = buildIntegrationSnippet(CALENDAR, "Google Calendar");
+  const draftTools = () => useAgentBuilderStore.getState().form?.tools;
+
+  async function renderWithIntegrations(
+    agent: ApiAgent = SUPPORT,
+    rows: ApiIntegration[] = [GMAIL, CALENDAR, OUTLOOK],
+  ) {
+    listAgents.mockResolvedValue({ agents: [agent] });
+    listIntegrations.mockResolvedValue({ integrations: rows });
+    listIntegrationTypes.mockResolvedValue({ types: INTEGRATION_TYPES });
+    listDefaultTools.mockResolvedValue({ tools: DEFAULT_TOOLS });
+    await renderPage();
+    await waitFor(() =>
+      expect(page.getData!().data.available_integrations).toHaveLength(Math.min(rows.length, 50)),
+    );
+    await waitFor(() => expect(useDefaultToolsStore.getState().loaded).toBe(true));
+  }
+
+  it("shows Aj the organization's integrations and the ones the draft prompt mentions", async () => {
+    await renderWithIntegrations({
+      ...SUPPORT,
+      prompt: `${PROMPT}\n\nBook meetings with integration ${CALENDAR.integration_id}.`,
+    });
+
+    const { data } = page.getData!();
+    expect(data.available_integrations).toEqual([
+      GMAIL_FOR_AJ,
+      {
+        integration_id: CALENDAR.integration_id,
+        type: "google_calendar",
+        product: "Google Calendar",
+        account: "jane@example.com",
+        access: ["read"],
+        status: "active",
+      },
+      {
+        integration_id: OUTLOOK.integration_id,
+        type: "outlook",
+        product: "Outlook",
+        account: "sam@contoso.com",
+        access: ["read", "write"],
+        status: "needs_reauth",
+      },
+    ]);
+    expect(data.attached_integrations).toEqual([CALENDAR.integration_id]);
+    expect(data).not.toHaveProperty("available_integrations_total");
+    // The scopes and the organization id stay out: they are most of a row.
+    const sent = JSON.stringify(data.available_integrations);
+    expect(sent).not.toMatch(/googleapis|graph\.microsoft|granted_scopes|org_id|created_at/);
+  });
+
+  it("writes the integration into the draft prompt and attaches the product's tools", async () => {
+    serverSavesAgent();
+    await renderWithIntegrations({ ...SUPPORT, tools: ["get_time", "get_email"] });
+
+    expect(await doPageAction("attach_integration", { integration_id: GMAIL.integration_id })).toEqual({
+      ok: true,
+      changed: true,
+      integration: GMAIL_FOR_AJ,
+      prompt_changed: true,
+      tools_added: ["list_emails", "send_email", "trash_email"],
+    });
+
+    const prompt = `${PROMPT}\n\n${GMAIL_PARAGRAPH}`;
+    expect(draftPrompt()).toBe(prompt);
+    expect(GMAIL_PARAGRAPH).toBe(
+      "You have a connected Gmail account, jane@example.com (integration_id `4a926872-2bef-426e-b2f7-721610a761df`) with read and write access. Pass this integration_id to every Gmail tool you call.",
+    );
+    // Only Gmail's tools, after the ones that were there.
+    expect(draftTools()).toEqual(["get_time", "get_email", "list_emails", "send_email", "trash_email"]);
+    await waitFor(() => expect(textareaValues()).toContain(prompt));
+    await waitFor(() =>
+      expect(page.getData!().data.attached_integrations).toEqual([GMAIL.integration_id]),
+    );
+    expect(page.getData!().data.is_dirty).toBe(true);
+    expect(updateAgent).not.toHaveBeenCalled();
+
+    expect(await doPageAction("save", {})).toEqual({
+      ok: true,
+      saved: true,
+      saved_fields: ["prompt", "tools"],
+    });
+    expect(updateAgent).toHaveBeenCalledWith("a_support", {
+      prompt,
+      tools: ["get_time", "get_email", "list_emails", "send_email", "trash_email"],
+    });
+  });
+
+  it("attaches the whole category for a read-only integration, and says that it did", async () => {
+    await renderWithIntegrations();
+
+    const result = await callAction("attach_integration", { integration_id: CALENDAR.integration_id });
+
+    expect(result).toMatchObject({
+      ok: true,
+      changed: true,
+      prompt_changed: true,
+      // The tool that writes is attached too: nothing the dashboard is sent
+      // tells it apart from the one that reads.
+      tools_added: ["list_calendar_events", "create_calendar_event"],
+    });
+    expect(result.note).toBe(
+      'This integration has read access only. The dashboard has no data that tells the Google Calendar tools that read from those that write, so all 2 are on the draft, and the ones that create, change, send or delete will fail with this account. list_default_tools with category "Google Calendar" describes each; take the ones the agent should not have off with remove_tool.',
+    );
+    expect(draftPrompt()).toBe(`${PROMPT}\n\n${CALENDAR_PARAGRAPH}`);
+    expect(CALENDAR_PARAGRAPH).toContain("with read access only.");
+    expect(CALENDAR_PARAGRAPH).toContain("Do not call Google Calendar tools that create, change, send or delete");
+  });
+
+  it("warns when the account needs to be reconnected", async () => {
+    await renderWithIntegrations();
+
+    const result = await callAction("attach_integration", { integration_id: OUTLOOK.integration_id });
+
+    expect(result).toMatchObject({ ok: true, changed: true, tools_added: OUTLOOK_TOOLS });
+    expect(result.note).toBe(
+      "This integration needs to be reconnected (status needs_reauth): its tools fail until the user reconnects the account on /app/integrations.",
+    );
+  });
+
+  it("adds no second paragraph to a prompt that already gives the id, and still attaches the tools", async () => {
+    const byHand = `${PROMPT}\n\nRead the support inbox with integration ${GMAIL.integration_id}.`;
+    await renderWithIntegrations({ ...SUPPORT, prompt: byHand });
+
+    const first = await callAction("attach_integration", { integration_id: GMAIL.integration_id });
+    expect(first).toMatchObject({
+      ok: true,
+      changed: true,
+      prompt_changed: false,
+      tools_added: GMAIL_TOOLS,
+    });
+    expect(first.note).toBe(
+      "The draft prompt already mentions this integration_id, so no paragraph was added.",
+    );
+    expect(draftPrompt()).toBe(byHand);
+    await waitFor(() => expect(draftTools()).toEqual(GMAIL_TOOLS));
+
+    // Again: nothing left to do.
+    expect(await doPageAction("attach_integration", { integration_id: GMAIL.integration_id })).toMatchObject({
+      ok: true,
+      changed: false,
+      prompt_changed: false,
+      tools_added: [],
+    });
+    expect(draftTools()).toEqual(GMAIL_TOOLS);
+  });
+
+  it("rejects an id that is not one of the organization's integrations", async () => {
+    await renderWithIntegrations();
+
+    expect(await doPageAction("attach_integration", { integration_id: "int_nope" })).toEqual({
+      ok: false,
+      error:
+        'No integration of this organization has the integration_id "int_nope". Nothing was changed. Use an id from `available_integrations` in the page state or from list_integrations.',
+    });
+    for (const args of [{}, { integration_id: GMAIL.integration_id, access: ["read"] }]) {
+      const bad = await callAction("attach_integration", args);
+      expect(bad.ok).toBe(false);
+      expect(bad.error).toContain("Invalid arguments");
+    }
+    expect(draftPrompt()).toBe(PROMPT);
+    expect(draftTools()).toEqual([]);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("changes nothing when the integrations or the built-in tools failed to load", async () => {
+    await renderWithIntegrations();
+    act(() => useIntegrationsStore.getState().reset());
+    listIntegrations.mockRejectedValue(new Error("Network down"));
+
+    expect(await doPageAction("attach_integration", { integration_id: GMAIL.integration_id })).toEqual({
+      ok: false,
+      error:
+        "The organization's integrations could not be loaded (Network down), so the integration_id cannot be checked. Nothing was changed; try again.",
+    });
+
+    listIntegrations.mockResolvedValue({ integrations: [GMAIL] });
+    act(() => useDefaultToolsStore.getState().reset());
+    listDefaultTools.mockRejectedValue(new Error("Network down"));
+
+    // Without the list there are no tools to attach, so the prompt is left alone too.
+    expect(await doPageAction("attach_integration", { integration_id: GMAIL.integration_id })).toEqual({
+      ok: false,
+      error:
+        "The list of built-in tools could not be loaded (Network down), so the Gmail tools cannot be attached. Nothing was changed; try again.",
+    });
+    expect(draftPrompt()).toBe(PROMPT);
+    expect(draftTools()).toEqual([]);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+
+    listDefaultTools.mockResolvedValue({ tools: DEFAULT_TOOLS });
+    expect(await doPageAction("attach_integration", { integration_id: GMAIL.integration_id })).toMatchObject({
+      ok: true,
+      tools_added: GMAIL_TOOLS,
+    });
+  });
+
+  it("writes the paragraph for a product that has no built-in tools, and says none were attached", async () => {
+    const JIRA = integration({
+      integration_id: "int_jira_1",
+      type: "jira",
+      provider: "atlassian",
+      account: null,
+      granted_scopes: [],
+      access: [],
+    });
+    await renderWithIntegrations(SUPPORT, [JIRA]);
+
+    const result = await callAction("attach_integration", { integration_id: "int_jira_1" });
+
+    expect(result).toMatchObject({
+      ok: true,
+      changed: true,
+      integration: { integration_id: "int_jira_1", type: "jira", product: "Jira", account: null },
+      prompt_changed: true,
+      tools_added: [],
+    });
+    expect(result.note).toBe("The built-in tools have none for Jira, so no tools were attached.");
+    expect(draftPrompt()).toBe(
+      `${PROMPT}\n\nYou have a connected Jira account (integration_id \`int_jira_1\`). Pass this integration_id to every Jira tool you call.`,
+    );
+    expect(draftTools()).toEqual([]);
+  });
+
+  it("wires in two integrations and a tool through the same handler, before a re-render", async () => {
+    await renderWithIntegrations();
+
+    // Same handler for every call, as when Aj builds an agent in one turn:
+    // no call may start from the draft an earlier one was rendered with.
+    const handler = page.doAction!;
+    await handler("attach_integration", { integration_id: GMAIL.integration_id });
+    await handler("attach_integration", { integration_id: CALENDAR.integration_id });
+    await handler("add_tool", { tool_id: "get_time" });
+
+    expect(draftPrompt()).toBe(`${PROMPT}\n\n${GMAIL_PARAGRAPH}\n\n${CALENDAR_PARAGRAPH}`);
+    expect(draftTools()).toEqual([...GMAIL_TOOLS, ...CALENDAR_TOOLS, "get_time"]);
+
+    await handler("detach_integration", { integration_id: GMAIL.integration_id });
+    await handler("remove_tool", { tool_id: "send_email" });
+    expect(draftPrompt()).toBe(`${PROMPT}\n\n${CALENDAR_PARAGRAPH}`);
+    expect(draftTools()).toEqual([
+      "list_emails",
+      "get_email",
+      "trash_email",
+      ...CALENDAR_TOOLS,
+      "get_time",
+    ]);
+  });
+
+  it("detaches by removing its paragraph, and leaves the tools attached", async () => {
+    await renderWithIntegrations({
+      ...SUPPORT,
+      prompt: `${PROMPT}\n\n${GMAIL_PARAGRAPH}\n\n${CALENDAR_PARAGRAPH}`,
+      tools: ["get_time", ...GMAIL_TOOLS, ...CALENDAR_TOOLS],
+    });
+    expect(page.getData!().data.attached_integrations).toEqual([
+      GMAIL.integration_id,
+      CALENDAR.integration_id,
+    ]);
+
+    expect(await doPageAction("detach_integration", { integration_id: GMAIL.integration_id })).toEqual({
+      ok: true,
+      changed: true,
+      integration_id: GMAIL.integration_id,
+      still_mentioned: false,
+      tools_left_attached: GMAIL_TOOLS,
+      note: "The Gmail tools are still attached (`tools_left_attached`); take them off with remove_tool or set_tools if the agent no longer needs them.",
+    });
+
+    expect(draftPrompt()).toBe(`${PROMPT}\n\n${CALENDAR_PARAGRAPH}`);
+    expect(draftTools()).toEqual(["get_time", ...GMAIL_TOOLS, ...CALENDAR_TOOLS]);
+    await waitFor(() =>
+      expect(page.getData!().data.attached_integrations).toEqual([CALENDAR.integration_id]),
+    );
+    expect(page.getData!().data.is_dirty).toBe(true);
+  });
+
+  it("leaves a mention the user wrote alone, and tells Aj to use edit_prompt", async () => {
+    const byHand = `${PROMPT}\n\nRead the support inbox with integration ${GMAIL.integration_id}. Never reply to invoices.`;
+    await renderWithIntegrations({ ...SUPPORT, prompt: byHand });
+
+    expect(await doPageAction("detach_integration", { integration_id: GMAIL.integration_id })).toEqual({
+      ok: false,
+      error: `The draft prompt mentions the integration_id "${GMAIL.integration_id}" only in text that attach_integration did not write, and this action leaves such text alone. Nothing was changed. If the agent should stop using the account, remove the mention with edit_prompt.`,
+    });
+    expect(draftPrompt()).toBe(byHand);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+
+    // With both, its own paragraph goes and the result says the id is still there.
+    await doPageAction("set_prompt", { value: `${byHand}\n\n${GMAIL_PARAGRAPH}` });
+    const result = await callAction("detach_integration", { integration_id: GMAIL.integration_id });
+    expect(result).toMatchObject({ ok: true, changed: true, still_mentioned: true, tools_left_attached: [] });
+    expect(result.note).toContain("still written elsewhere in the draft prompt");
+    expect(result.note).toContain("edit_prompt");
+    expect(draftPrompt()).toBe(byHand);
+  });
+
+  it("does nothing for an integration the draft prompt does not mention", async () => {
+    await renderWithIntegrations();
+
+    expect(await doPageAction("detach_integration", { integration_id: GMAIL.integration_id })).toEqual({
+      ok: true,
+      changed: false,
+      integration_id: GMAIL.integration_id,
+      note: "The draft prompt does not mention this integration_id, so there was nothing to detach.",
+    });
+    const unknown = await callAction("detach_integration", { integration_id: "int_nope" });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.error).toContain('No integration of this organization has the integration_id "int_nope"');
+    expect(await doPageAction("detach_integration", {})).toMatchObject({ ok: false });
+    expect(draftPrompt()).toBe(PROMPT);
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("loads the integration types only when an integration is attached", async () => {
+    await renderWithIntegrations();
+    // Opening the builder costs a person not using Aj no extra request.
+    expect(listIntegrationTypes).not.toHaveBeenCalled();
+    expect(listIntegrations).toHaveBeenCalledTimes(1);
+
+    await doPageAction("attach_integration", { integration_id: GMAIL.integration_id });
+
+    expect(listIntegrationTypes).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells Aj what the two actions do to the draft", async () => {
+    await renderWithIntegrations();
+
+    const { data, actions } = page.getData!();
+    for (const action of [actions.attach_integration, actions.detach_integration]) {
+      expect(action.description).toContain("Only changes the draft; call save.");
+      const schema = JSON.parse(JSON.stringify(action.argsSchema));
+      expect(schema.required).toEqual(["integration_id"]);
+      expect(schema.additionalProperties).toBe(false);
+      expect(schema.properties.integration_id.description).toContain("available_integrations");
+    }
+    expect(actions.attach_integration.description).toContain("read access only");
+    expect(actions.detach_integration.description).toContain("tools stay attached");
+    expect(actions.detach_integration.description).toContain("edit_prompt");
+    const note = String(data.note);
+    expect(note).toContain("attach_integration wires in one of `available_integrations`");
+    expect(note).toContain("`attached_integrations` are the ids the draft prompt mentions");
+  });
+});
+
+describe("/app/agents/[id] — the phone numbers Aj sees", () => {
+  const SUPPORT_LINE = phoneNumber();
+  const SALES_LINE = phoneNumber({
+    phone_number_id: "pn_sales",
+    phone_number: "+61400000002",
+    agent_id: "a_sales",
+    friendly_name: "Sales line",
+  });
+  const SPARE = phoneNumber({
+    phone_number_id: "pn_spare",
+    phone_number: "+61400000003",
+    agent_id: null,
+    friendly_name: null,
+  });
+  const SUPPORT_LINE_FOR_AJ = {
+    phone_number_id: "pn_support",
+    phone_number: "+61400000001",
+    friendly_name: "Support line",
+    provider: "twilio",
+    ownership: "byo",
+    agent_id: "a_support",
+    agent_name: "Support bot",
+    created_at: 1,
+    updated_at: 1,
+  };
+
+  async function renderWithNumbers(rows: ApiPhoneNumber[]) {
+    listPhoneNumbers.mockResolvedValue({ phone_numbers: rows });
+    await renderPage();
+    await waitFor(() => expect(page.getData!().data.phone_numbers_loading).toBe(false));
+  }
+
+  it("shows the numbers that answer for this agent, with nothing of the Twilio account", async () => {
+    await renderWithNumbers([SUPPORT_LINE, SALES_LINE, SPARE]);
+
+    const { data } = page.getData!();
+    expect(data.phone_numbers).toEqual([SUPPORT_LINE_FOR_AJ]);
+    expect(data.phone_numbers_error).toBeNull();
+    // The page asked for the organization's numbers itself, once.
+    expect(listPhoneNumbers).toHaveBeenCalledTimes(1);
+    expect(listPhoneNumbers).toHaveBeenCalledWith("o1");
+    const sent = JSON.stringify(page.getData!());
+    expect(sent).not.toMatch(/AC-ACCOUNT-SID|PN-NUMBER-SID|twilio_account_sid|has_twilio_auth_token|u_keanu/);
+    expect(sent).not.toContain("+61400000002");
+    expect(sent).not.toContain("+61400000003");
+  });
+
+  it("tells Aj while the numbers are loading, and when they failed to load", async () => {
+    let fail!: (e: Error) => void;
+    listPhoneNumbers.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    await renderPage();
+
+    await waitFor(() => expect(listPhoneNumbers).toHaveBeenCalledTimes(1));
+    expect(page.getData!().data).toMatchObject({
+      phone_numbers: [],
+      phone_numbers_loading: true,
+      phone_numbers_error: null,
+    });
+
+    fail(new Error("Network down"));
+    await waitFor(() => expect(page.getData!().data.phone_numbers_error).toBe("Network down"));
+    expect(page.getData!().data).toMatchObject({ phone_numbers: [], phone_numbers_loading: false });
+  });
+
+  it("offers no phone number action, and points Aj at the organization-wide tool", async () => {
+    await renderWithNumbers([SUPPORT_LINE]);
+
+    const { data, actions } = page.getData!();
+    expect(Object.keys(actions).filter((key) => key.includes("phone"))).toEqual([]);
+    const note = String(data.note);
+    expect(note).toContain("`phone_numbers` are the numbers that answer calls for this agent");
+    expect(note).toContain("not part of the draft");
+    expect(note).toContain(
+      "set_phone_number_agent, which takes effect at once and needs the saved agent to be on a realtime model",
+    );
+  });
+
+  it("shows a number attached or detached elsewhere at once, without touching the draft", async () => {
+    updatePhoneNumber.mockImplementation(
+      async (phone_number_id: string, body: { agent_id: string | null }) => ({
+        ...[SUPPORT_LINE, SPARE].find((n) => n.phone_number_id === phone_number_id)!,
+        ...body,
+      }),
+    );
+    await renderWithNumbers([SUPPORT_LINE, SPARE]);
+
+    // What `set_phone_number_agent` does: a write on the number, through the store.
+    await act(async () => {
+      await phoneNumbersActions.attach("pn_spare", "a_support");
+    });
+    await waitFor(() =>
+      expect(
+        (page.getData!().data.phone_numbers as Array<{ phone_number_id: string }>).map(
+          (n) => n.phone_number_id,
+        ),
+      ).toEqual(["pn_support", "pn_spare"]),
+    );
+    await act(async () => {
+      await phoneNumbersActions.detach("pn_support");
+    });
+    await waitFor(() =>
+      expect(
+        (page.getData!().data.phone_numbers as Array<{ phone_number_id: string }>).map(
+          (n) => n.phone_number_id,
+        ),
+      ).toEqual(["pn_spare"]),
+    );
+    expect(page.getData!().data.is_dirty).toBe(false);
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe("/app/agents/[id] — the size of the page state", () => {
+  // On 2026-12-14 this page's state was 78 to 85 KB per read and overflowed
+  // Aj's context. These tests hold what the lists added since then cost.
+  const uuid = (n: number) => `${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`;
+  const sentence = (chars: number) =>
+    "Looks up, creates or changes one record in the connected system and returns it as JSON. "
+      .repeat(Math.ceil(chars / 88))
+      .slice(0, chars);
+
+  /** An MCP server as they come: a dozen or more tools, each with a
+   *  description of a few hundred characters and an input schema. */
+  const server = (i: number, toolCount: number): ApiMcpConnection =>
+    mcpConnection({
+      mcp_connection_id: uuid(1000 + i),
+      name: `MCP server ${i}`,
+      mcp_url: `https://mcp-${i}.example.com/mcp`,
+      selected_tools: Array.from({ length: toolCount }, (_, t) => ({
+        name: `server_${i}_do_thing_${t}`,
+        description: `MCPDESC: ${sentence(400)}`,
+        input_schema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: sentence(120) },
+            limit: { type: "integer", description: sentence(80) },
+          },
+          required: ["query"],
+        },
+      })),
+    });
+  const PRODUCTS = INTEGRATION_TYPES.map((t) => t.type);
+  const account = (i: number): ApiIntegration =>
+    integration({
+      integration_id: uuid(2000 + i),
+      type: PRODUCTS[i % PRODUCTS.length],
+      provider: PRODUCTS[i % PRODUCTS.length] === "outlook" ? "microsoft" : "google",
+      account: `person.${i}@example-company.com`,
+      granted_scopes: [
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.modify",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "openid",
+      ],
+      access: i % 3 === 0 ? ["read"] : ["read", "write"],
+    });
+  const fileSystem = (i: number): ApiFilesystem => ({
+    filesystem_id: uuid(3000 + i),
+    org_id: "o1",
+    name: `Memory ${i}`,
+    description: sentence(140),
+    created_at: 1,
+    updated_at: 1,
+  });
+  const MODELS = [
+    ...Array.from({ length: 12 }, (_, i) => llm(`chat-model-${i}`, { model_provider: "anthropic" })),
+    llm("gpt-realtime", { is_realtime: true }),
+    llm("gpt-realtime-mini", { is_realtime: true }),
+  ];
+  const ATTACHED_TOOLS = Array.from({ length: 5 }, (_, i) => ({
+    ...builtInTool(`attached_tool_${i}`, "Gmail"),
+    description: sentence(500),
+  }));
+  const LONG_PROMPT = `${sentence(1500)}\n\nUse integration ${uuid(2001)} for mail.`;
+
+  const sizeOf = (value: unknown) => JSON.stringify(value).length;
+  /** The fields this page gained for MCP connections, integrations, voices and numbers. */
+  const ADDED_KEYS = [
+    "available_realtime_voices",
+    "attached_mcp_connections",
+    "available_mcp_connections",
+    "available_mcp_connections_total",
+    "attached_integrations",
+    "available_integrations",
+    "available_integrations_total",
+    "phone_numbers",
+    "phone_numbers_loading",
+    "phone_numbers_error",
+  ];
+  const addedSize = (data: Record<string, unknown>) =>
+    sizeOf(Object.fromEntries(ADDED_KEYS.filter((k) => k in data).map((k) => [k, data[k]])));
+
+  async function renderOrganization(o: {
+    servers: ApiMcpConnection[];
+    accounts: ApiIntegration[];
+    numbers: ApiPhoneNumber[];
+    attachedServers: string[];
+  }) {
+    listAgents.mockResolvedValue({
+      agents: [
+        {
+          ...SUPPORT,
+          prompt: LONG_PROMPT,
+          model_id: "gpt-realtime",
+          realtime_voice: "sage",
+          tools: ATTACHED_TOOLS.map((t) => t.tool_id),
+          mcp_connections: o.attachedServers,
+        },
+      ],
+    });
+    listDefaultTools.mockResolvedValue({ tools: ATTACHED_TOOLS });
+    listModels.mockResolvedValue({ models: MODELS });
+    listMcpConnections.mockResolvedValue({ mcp_connections: o.servers });
+    listIntegrations.mockResolvedValue({ integrations: o.accounts });
+    listPhoneNumbers.mockResolvedValue({ phone_numbers: o.numbers });
+    useFilesystemsStore.setState({
+      data: Array.from({ length: 5 }, (_, i) => fileSystem(i)),
+      loaded: true,
+    });
+    await renderPage();
+    await waitFor(() => {
+      const { data } = page.getData!();
+      expect(data.available_models).toHaveLength(MODELS.length);
+      expect(data.available_mcp_connections).toHaveLength(Math.min(o.servers.length, 50));
+      expect(data.available_integrations).toHaveLength(Math.min(o.accounts.length, 50));
+      expect(data.phone_numbers_loading).toBe(false);
+      expect(data.attached_tools).toHaveLength(5);
+      expect((data.attached_tools as Array<{ name: string | null }>)[0].name).not.toBeNull();
+    });
+    return page.getData!();
+  }
+
+  it("stays small for an organization with realistic lists", async () => {
+    const servers = Array.from({ length: 6 }, (_, i) => server(i, 14));
+    const accounts = Array.from({ length: 8 }, (_, i) => account(i));
+    const numbers = [
+      phoneNumber({ phone_number_id: uuid(4000), phone_number: "+61400000001" }),
+      phoneNumber({ phone_number_id: uuid(4001), phone_number: "+61400000002", friendly_name: "After hours" }),
+      ...Array.from({ length: 5 }, (_, i) =>
+        phoneNumber({ phone_number_id: uuid(4100 + i), phone_number: `+6140000010${i}`, agent_id: null }),
+      ),
+    ];
+    // What the API rows behind those lists weigh: this is what must not be passed on.
+    expect(sizeOf(servers)).toBeGreaterThan(60_000);
+
+    const result = await renderOrganization({
+      servers,
+      accounts,
+      numbers,
+      attachedServers: [servers[0].mcp_connection_id, servers[3].mcp_connection_id],
+    });
+    const { data } = result;
+
+    expect(data.attached_integrations).toEqual([uuid(2001)]);
+    expect(data.phone_numbers).toHaveLength(2);
+    // Measured 2026-12-16, in characters of JSON. The whole state: 14,144.
+    // The fields added for MCP connections, integrations, voices and phone
+    // numbers are 4,467 of it: 6 connections 1,669, 8 integrations 1,471,
+    // the 10 voices 520, 2 phone numbers 476, and the ids and flags. The
+    // other 9,677 are a 1,500-character prompt, five attached tools with
+    // their descriptions, 14 models, five filesystems and the note. With
+    // the actions (get_page_data) it is 29,009.
+    expect(sizeOf(data.available_mcp_connections)).toBeLessThan(2_000);
+    expect(sizeOf(data.available_integrations)).toBeLessThan(1_800);
+    expect(sizeOf(data.phone_numbers)).toBeLessThan(600);
+    expect(sizeOf(data.available_realtime_voices)).toBeLessThan(600);
+    expect(addedSize(data)).toBeLessThan(5_000);
+    expect(sizeOf(data)).toBeLessThan(16_000);
+    expect(sizeOf(result)).toBeLessThan(32_000);
+    // No tool description or schema of an MCP server, no scope, no credential.
+    const sent = JSON.stringify(result);
+    expect(sent).not.toMatch(/MCPDESC|input_schema|googleapis|ACCESS-TOKEN|AC-ACCOUNT-SID/);
+  });
+
+  it("stays bounded for an organization with far more of everything than the lists show", async () => {
+    const servers = Array.from({ length: 120 }, (_, i) => server(i, 40));
+    const accounts = Array.from({ length: 120 }, (_, i) => account(i));
+    const numbers = Array.from({ length: 60 }, (_, i) =>
+      phoneNumber({
+        phone_number_id: uuid(4000 + i),
+        phone_number: `+614000${String(i).padStart(5, "0")}`,
+        friendly_name: `Line ${i}`,
+        // Three answer for this agent; the rest belong to others or to nobody.
+        agent_id: i < 3 ? "a_support" : i % 2 ? "a_other" : null,
+      }),
+    );
+    expect(sizeOf(servers)).toBeGreaterThan(3_000_000);
+
+    const result = await renderOrganization({
+      servers,
+      accounts,
+      numbers,
+      // The last two rows of the API's list: still shown, at the front.
+      attachedServers: [servers[119].mcp_connection_id, servers[118].mcp_connection_id],
+    });
+    const { data } = result;
+
+    // Measured 2026-12-16: the added fields are 25,119 characters at their
+    // largest (50 MCP connections 14,245, 50 integrations 9,253) and the
+    // whole state 34,954, where the API rows behind them are over 3 MB.
+    expect(sizeOf(data.available_mcp_connections)).toBeLessThan(16_000);
+    expect(sizeOf(data.available_integrations)).toBeLessThan(10_500);
+    expect(addedSize(data)).toBeLessThan(28_000);
+    expect(sizeOf(data)).toBeLessThan(38_000);
+    expect(data.available_mcp_connections).toHaveLength(50);
+    expect(data.available_mcp_connections_total).toBe(120);
+    expect(data.available_integrations).toHaveLength(50);
+    expect(data.available_integrations_total).toBe(120);
+    expect(data.phone_numbers).toHaveLength(3);
+    const shown = (data.available_mcp_connections as Array<{ mcp_connection_id: string }>).map(
+      (c) => c.mcp_connection_id,
+    );
+    expect(shown.slice(0, 2)).toEqual([servers[118].mcp_connection_id, servers[119].mcp_connection_id]);
+    // The integration the prompt mentions is among the 50 too.
+    expect(
+      (data.available_integrations as Array<{ integration_id: string }>)[0].integration_id,
+    ).toBe(uuid(2001));
+    // A server's 40 tools are one line, however many there are.
+    for (const row of data.available_mcp_connections as Array<{ selected_tool_names: string }>) {
+      expect(row.selected_tool_names.length).toBeLessThanOrEqual(135);
+      expect(row.selected_tool_names).toMatch(/ and \d+ more$/);
+    }
   });
 });

@@ -1,0 +1,28 @@
+{
+  "tools": {
+    "connect_integration": {
+      "name": "connect_integration",
+      "description": "Start connecting a Google or Microsoft account for one product in the user's current organization. Checks the product and the access, goes to /app/integrations and opens the connect dialog there with both already filled in. It connects nothing by itself and waits for the user: they click Continue in the dialog and approve the access at Google or Microsoft, which only they can do, and the browser leaves the dashboard for that and returns to /app/integrations. Returns {ok: true, status: \"waiting_for_user\", user_action, then, type, label, provider, access, page}; tell the user what user_action says. Once they are back, list_integrations shows the new integration and its integration_id, the value that goes in an agent's prompt. An unknown type, or an access the product does not offer, returns {ok: false, error} listing the valid values, and nothing is opened. Connecting a product again with another account adds a separate integration; to restore an integration whose status is needs_reauth, connect its type again and have the user sign in with the same account.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "The product to connect: gmail, google_calendar, google_sheets, google_docs, google_drive or outlook."
+          },
+          "access": {
+            "type": ["array", "null"],
+            "items": { "type": "string", "enum": ["read", "write"] },
+            "description": "What agents may do in the account: read (search, list and read), write (create, edit and send) or both. Null asks for everything the product offers. Ask for no more than the user wants."
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    }
+  },
+  "prompt_reference": [
+    "- `connect_integration(type, access?)`: open the connect dialog on `/app/integrations` with the product and access filled in. Connects nothing by itself: the user clicks Continue and approves at Google or Microsoft."
+  ]
+}

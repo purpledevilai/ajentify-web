@@ -205,6 +205,125 @@ describe("Aj manifest", () => {
   });
 });
 
+// --- The tools that write ------------------------------------------------------
+
+/** One area's part of the manifest, kept beside its handlers in `src/lib/aj`. */
+interface ManifestFragment {
+  tools: Record<string, ManifestTool>;
+  prompt_reference: string[];
+}
+
+const FRAGMENT_AREAS = ["filesystems", "mcp", "integrations", "phone-numbers"];
+const fragments = FRAGMENT_AREAS.map((area) => ({
+  area,
+  fragment: JSON.parse(
+    readFileSync(path.join(ROOT, "src/lib/aj/manifest", `${area}.json`), "utf8")
+  ) as ManifestFragment,
+}));
+const writeToolIds = fragments.flatMap(({ fragment }) => Object.keys(fragment.tools));
+
+describe("Aj's tools that change the organization", () => {
+  it("are the twelve the areas define, each in one area only", () => {
+    expect(new Set(writeToolIds).size).toBe(writeToolIds.length);
+    expect([...writeToolIds].sort()).toEqual(
+      [
+        "create_filesystem",
+        "read_filesystem_path",
+        "create_filesystem_folder",
+        "write_filesystem_file",
+        "edit_filesystem_file",
+        "move_filesystem_path",
+        "create_mcp_connection",
+        "list_mcp_server_tools",
+        "set_mcp_connection_tools",
+        "connect_integration",
+        "register_phone_number",
+        "set_phone_number_agent",
+      ].sort()
+    );
+  });
+
+  it("are in ajentify.json exactly as their area's fragment has them, attached and handled", () => {
+    // The fragment is what the area's own tests check against its handlers;
+    // the manifest is what is deployed. They must not drift apart.
+    for (const { area, fragment } of fragments) {
+      for (const [id, tool] of Object.entries(fragment.tools)) {
+        expect(manifest.tools[id], `${area}: ${id}`).toEqual(tool);
+        expect(attached, id).toContain(id);
+        expect(handlerNames, id).toContain(id);
+      }
+    }
+  });
+
+  it("declare their arguments the way a model fills them in", () => {
+    for (const id of writeToolIds) {
+      const schema = manifest.tools[id].input_schema!;
+      expect(schema, id).toBeDefined();
+      expect(schema.type, id).toBe("object");
+      expect(schema.additionalProperties, id).toBe(false);
+      for (const name of schema.required ?? []) {
+        expect(Object.keys(schema.properties ?? {}), `${id}.${name}`).toContain(name);
+      }
+      for (const [name, property] of Object.entries(schema.properties ?? {})) {
+        expect((property.description ?? "").length, `${id}.${name}`).toBeGreaterThan(20);
+        if ((schema.required ?? []).includes(name)) continue;
+        // A model that fills in every argument sends null for the ones it omits.
+        expect(property.type, `${id}.${name}`).toContain("null");
+      }
+    }
+  });
+
+  it("have no argument for a secret", () => {
+    // A secret typed into the chat is stored with the conversation and sent
+    // to a model provider. The user types it into the page's own field.
+    for (const id of writeToolIds) {
+      for (const name of Object.keys(manifest.tools[id].input_schema?.properties ?? {})) {
+        expect(name, `${id}.${name}`).not.toMatch(/token|secret|password|api_?key|credential/i);
+      }
+    }
+    expect(manifest.tools.register_phone_number.description).toMatch(
+      /never ask the user for it in the chat/
+    );
+  });
+
+  it("delete nothing: a deletion is confirmed by the user in the page's own dialog", () => {
+    for (const id of attached) {
+      expect(id, id).not.toMatch(/^(delete|remove|revoke)_/);
+    }
+  });
+
+  it("say whether they take effect at once or wait for the user", () => {
+    const waits = ["connect_integration", "register_phone_number"];
+    const readsOnly = ["read_filesystem_path", "list_mcp_server_tools"];
+    for (const id of writeToolIds) {
+      const description = manifest.tools[id].description ?? "";
+      if (waits.includes(id)) {
+        expect(description, id).toContain("waiting_for_user");
+        expect(description, id).toMatch(/nothing by itself/);
+      } else if (readsOnly.includes(id)) {
+        expect(description, id).toMatch(/Changes nothing|nothing is changed/);
+      } else if (id === "create_mcp_connection") {
+        // At once for a server without sign-in, the user's step for one with it.
+        expect(description).toContain("connected immediately");
+        expect(description).toContain("waiting_for_user");
+      } else {
+        expect(description, id).toMatch(/Takes effect immediately/);
+      }
+    }
+  });
+
+  it("are listed in the prompt's tool reference with each area's own line", () => {
+    const prompt = readFileSync(path.join(ROOT, aj.prompt_file ?? ""), "utf8");
+    const reference = prompt.slice(prompt.indexOf("# Your tools"));
+    for (const { area, fragment } of fragments) {
+      expect(fragment.prompt_reference, area).toHaveLength(Object.keys(fragment.tools).length);
+      for (const line of fragment.prompt_reference) {
+        expect(reference, `${area}: ${line}`).toContain(`${line}\n`);
+      }
+    }
+  });
+});
+
 describe("Aj prompt tool reference", () => {
   const prompt = readFileSync(path.join(ROOT, aj.prompt_file ?? ""), "utf8");
   const heading = "# Your tools";

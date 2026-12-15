@@ -29,13 +29,48 @@ import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useModelsStore } from "@/lib/stores/models-store";
 import { phoneNumbersActions } from "@/lib/stores/phone-numbers-store";
 import { isE164, normalizePhoneInput } from "@/lib/telephony/e164";
+import { isTwilioAccountSid, realtimeAgents } from "@/lib/telephony/twilio";
 import { cn } from "@/lib/utils";
 import type {
-  ApiAgent,
   ApiPhoneNumber,
   CreatePhoneNumberParams,
   UpdatePhoneNumberParams,
 } from "@/types/api";
+
+// Kept as exports of this module for the callers that import them from here.
+export { isTwilioAccountSid, realtimeAgents };
+
+/**
+ * What the connect form starts from when something other than the user
+ * filled it in (Aj). There is no auth token here and there must never be:
+ * the token is typed by the user, into the field.
+ */
+export interface PhoneNumberInitialValues {
+  /** E.164, e.g. "+61481613228". */
+  phone_number?: string | null;
+  friendly_name?: string | null;
+  /** The agent to pre-select; it must be on a realtime model. */
+  agent_id?: string | null;
+  twilio_account_sid?: string | null;
+}
+
+/**
+ * What the connect form holds now, for the page to tell Aj. The auth token is
+ * not part of it, only whether one has been typed.
+ */
+export interface PhoneNumberDialogState {
+  /** The number as it would be sent; "" while the field is empty. */
+  phone_number: string;
+  phone_number_valid: boolean;
+  friendly_name: string | null;
+  agent_id: string | null;
+  has_twilio_account_sid: boolean;
+  twilio_account_sid_valid: boolean;
+  auth_token_entered: boolean;
+  submitting: boolean;
+  /** The error shown after a failed Connect, e.g. "That number is already registered." */
+  error: string | null;
+}
 
 export interface PhoneNumberDialogProps {
   open: boolean;
@@ -44,10 +79,20 @@ export interface PhoneNumberDialogProps {
   phoneNumber?: ApiPhoneNumber | null;
   /** Pre-select an agent when connecting (e.g. from the agent builder). */
   defaultAgentId?: string | null;
+  /** Values the connect form starts with. Ignored when editing. */
+  initialValues?: PhoneNumberInitialValues | null;
+  /**
+   * Change it to start the form again from `initialValues` while the dialog
+   * is already open.
+   */
+  formKey?: string | number;
+  /** Called with the connect form's values when it mounts and whenever they change. */
+  onStateChange?: (state: PhoneNumberDialogState) => void;
   onSaved?: (phoneNumber: ApiPhoneNumber, mode: "created" | "updated") => void;
 }
 
 const NO_AGENT = "__none__";
+const AUTH_TOKEN_FIELD_ID = "phone-auth-token";
 
 const KNOWN_ERROR_CODES: Record<string, string> = {
   phone_number_exists: "That number is already registered.",
@@ -55,12 +100,6 @@ const KNOWN_ERROR_CODES: Record<string, string> = {
   invalid_phone_number: "That number isn't valid E.164.",
   agent_not_realtime: "Only agents on a realtime model can answer calls.",
 };
-
-/** Twilio account sids are `AC` + 32 hex chars. */
-const ACCOUNT_SID_RE = /^AC[0-9a-fA-F]{32}$/;
-export function isTwilioAccountSid(value: string): boolean {
-  return ACCOUNT_SID_RE.test(value.trim());
-}
 
 function friendlyError(err: unknown, fallback: string): string {
   const code = getErrorCode(err);
@@ -71,15 +110,6 @@ function friendlyError(err: unknown, fallback: string): string {
   const status = (err as { status?: number } | null)?.status;
   if (status === 409) return serverMsg || "That number is already registered.";
   return serverMsg || fallback;
-}
-
-/** Agents whose model is realtime — the only ones that can answer a call. */
-export function realtimeAgents(
-  agents: ApiAgent[],
-  models: { model: string; is_realtime?: boolean }[]
-): ApiAgent[] {
-  const realtime = new Set(models.filter((m) => m.is_realtime).map((m) => m.model));
-  return agents.filter((a) => !!a.model_id && realtime.has(a.model_id));
 }
 
 /**
@@ -93,6 +123,9 @@ export function PhoneNumberDialog({
   onOpenChange,
   phoneNumber = null,
   defaultAgentId = null,
+  initialValues = null,
+  formKey,
+  onStateChange,
   onSaved,
 }: PhoneNumberDialogProps) {
   const [session, setSession] = useState(0);
@@ -108,6 +141,13 @@ export function PhoneNumberDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
+        // A form that opens with the number already filled in (Aj did that)
+        // leaves the user one thing to type: start them in that field.
+        initialFocus={
+          !phoneNumber && initialValues?.phone_number
+            ? () => document.getElementById(AUTH_TOKEN_FIELD_ID) ?? true
+            : undefined
+        }
         className={
           isMobile
             ? "fixed inset-0 top-0 left-0 flex h-[100dvh] max-h-[100dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 ring-0 data-open:zoom-in-100 data-closed:zoom-out-100"
@@ -130,9 +170,11 @@ export function PhoneNumberDialog({
           </DialogDescription>
         </DialogHeader>
         <PhoneNumberForm
-          key={`${phoneNumber?.phone_number_id ?? "new"}:${session}`}
+          key={`${phoneNumber?.phone_number_id ?? "new"}:${session}:${formKey ?? ""}`}
           phoneNumber={phoneNumber}
           defaultAgentId={defaultAgentId}
+          initialValues={phoneNumber ? null : initialValues}
+          onStateChange={phoneNumber ? undefined : onStateChange}
           isMobile={isMobile}
           submitting={submitting}
           setSubmitting={setSubmitting}
@@ -150,6 +192,8 @@ export function PhoneNumberDialog({
 interface PhoneNumberFormProps {
   phoneNumber: ApiPhoneNumber | null;
   defaultAgentId: string | null;
+  initialValues: PhoneNumberInitialValues | null;
+  onStateChange?: (state: PhoneNumberDialogState) => void;
   isMobile: boolean;
   submitting: boolean;
   setSubmitting: (v: boolean) => void;
@@ -159,6 +203,8 @@ interface PhoneNumberFormProps {
 function PhoneNumberForm({
   phoneNumber,
   defaultAgentId,
+  initialValues,
+  onStateChange,
   isMobile,
   submitting,
   setSubmitting,
@@ -181,11 +227,19 @@ function PhoneNumberForm({
 
   const candidates = useMemo(() => realtimeAgents(agents, models), [agents, models]);
 
-  const [number, setNumber] = useState("");
-  const [friendlyName, setFriendlyName] = useState(phoneNumber?.friendly_name ?? "");
+  // Initial values are read once: the form is remounted to start again. The
+  // auth token always starts empty.
+  const [number, setNumber] = useState(initialValues?.phone_number ?? "");
+  const [friendlyName, setFriendlyName] = useState(
+    phoneNumber?.friendly_name ?? initialValues?.friendly_name ?? ""
+  );
   const [authToken, setAuthToken] = useState("");
-  const [accountSid, setAccountSid] = useState(phoneNumber?.twilio_account_sid ?? "");
-  const [agentId, setAgentId] = useState<string>(defaultAgentId ?? NO_AGENT);
+  const [accountSid, setAccountSid] = useState(
+    phoneNumber?.twilio_account_sid ?? initialValues?.twilio_account_sid ?? ""
+  );
+  const [agentId, setAgentId] = useState<string>(
+    initialValues?.agent_id ?? defaultAgentId ?? NO_AGENT
+  );
   const [error, setError] = useState<string | null>(null);
 
   const normalized = normalizePhoneInput(number);
@@ -205,6 +259,33 @@ function PhoneNumberForm({
   const sidHint = sidTouched && !sidValid ? "Account SIDs start with AC and are 34 characters." : null;
 
   const canSubmit = !submitting && sidValid && (editing || (numberValid && tokenValid));
+
+  const shownFriendlyName = friendlyName.trim();
+  useEffect(() => {
+    // Whether a token has been typed, never the token.
+    onStateChange?.({
+      phone_number: normalized,
+      phone_number_valid: numberValid,
+      friendly_name: shownFriendlyName || null,
+      agent_id: agentId === NO_AGENT ? null : agentId,
+      has_twilio_account_sid: sidTouched,
+      twilio_account_sid_valid: sidValid,
+      auth_token_entered: tokenValid,
+      submitting,
+      error,
+    });
+  }, [
+    onStateChange,
+    normalized,
+    numberValid,
+    shownFriendlyName,
+    agentId,
+    sidTouched,
+    sidValid,
+    tokenValid,
+    submitting,
+    error,
+  ]);
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -285,7 +366,7 @@ function PhoneNumberForm({
             {editing ? "Replace Twilio Auth Token" : "Twilio Auth Token"}
           </Label>
           <PasswordInput
-            id="phone-auth-token"
+            id={AUTH_TOKEN_FIELD_ID}
             autoComplete="off"
             value={authToken}
             onChange={(e) => setAuthToken(e.target.value)}

@@ -9,7 +9,9 @@ import {
   joinPath,
   parentPath,
   rebasePath,
+  splitExternalPath,
   splitPath,
+  toInternalPath,
   validateInternalPath,
   validateSegment,
 } from "../paths";
@@ -43,6 +45,37 @@ describe("paths", () => {
     expect(externalPath("fs1", "/projects/notes.md")).toBe(
       "/fs1/projects/notes.md"
     );
+  });
+
+  it("splits external (agent) paths into the filesystem id and the internal path", () => {
+    expect(splitExternalPath("/fs1")).toEqual({ filesystemId: "fs1", path: "/" });
+    expect(splitExternalPath("/fs1/")).toEqual({ filesystemId: "fs1", path: "/" });
+    expect(splitExternalPath("/fs1/projects/notes.md")).toEqual({
+      filesystemId: "fs1",
+      path: "/projects/notes.md",
+    });
+    // Not validated: an empty segment stays for validateInternalPath to refuse.
+    expect(splitExternalPath("/fs1//a")).toEqual({ filesystemId: "fs1", path: "//a" });
+    expect(splitExternalPath("/")).toBeNull();
+    expect(splitExternalPath("//a")).toBeNull();
+    expect(splitExternalPath("fs1/a")).toBeNull();
+    expect(splitExternalPath("")).toBeNull();
+    for (const internal of ["/", "/a", "/a/b.md"]) {
+      expect(splitExternalPath(externalPath("fs1", internal))).toEqual({
+        filesystemId: "fs1",
+        path: internal,
+      });
+    }
+  });
+
+  it("takes a path of one filesystem in either form", () => {
+    expect(toInternalPath("fs1", "/fs1")).toBe("/");
+    expect(toInternalPath("fs1", "/fs1/a/b.md")).toBe("/a/b.md");
+    expect(toInternalPath("fs1", "/a/b.md")).toBe("/a/b.md");
+    expect(toInternalPath("fs1", "/")).toBe("/");
+    // Another filesystem's id is a folder name here, not a prefix.
+    expect(toInternalPath("fs1", "/fs2/a")).toBe("/fs2/a");
+    expect(toInternalPath("fs1", "/fs10/a")).toBe("/fs10/a");
   });
 
   it("builds breadcrumbs with root first", () => {

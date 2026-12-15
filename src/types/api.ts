@@ -102,6 +102,12 @@ export interface ApiLLMModel {
   use_responses_api?: boolean;
   is_realtime?: boolean;
   is_transcription?: boolean;
+  /**
+   * The provider has shut this model down. It is still listed so existing
+   * agents and usage records resolve, but the API refuses to select it and a
+   * conversation on it fails. Offer it in a selector only as the current value.
+   */
+  is_decommissioned?: boolean;
 }
 
 export interface ApiParameterDefinition {
@@ -993,7 +999,14 @@ export interface ApiContext {
   system_prompt?: string | null;
   user_defined?: Record<string, unknown> | null;
   model_id?: string | null;
+  /** How full the model's context window is after the last model call, 0–100. */
   context_percentage?: number | null;
+  /**
+   * Cumulative cost in USD of every LLM call made for this context, including
+   * the sub-agent contexts it spawned. Null when nothing has been recorded
+   * (no model call since cost tracking shipped).
+   */
+  total_cost?: number | null;
   created_at: number;
   updated_at: number;
   expires_at?: number | null;
@@ -1008,6 +1021,12 @@ export interface ApiOrgContextSummary {
   client_id?: string | null;
   owner_kind: ContextOwnerKind;
   last_message_preview?: string | null;
+  /**
+   * Cumulative cost in USD of every LLM call made for this context, including
+   * the sub-agent contexts it spawned. Null when nothing has been recorded
+   * (no model call since cost tracking shipped).
+   */
+  total_cost?: number | null;
   created_at: number;
   updated_at: number;
   expires_at?: number | null;

@@ -30,11 +30,15 @@ import {
   useContextsStore,
   CONTEXTS_PAGE_SIZE,
 } from "@/lib/stores/contexts-store";
+import { formatCurrency } from "@/lib/utils";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/date";
 import type { ApiAgent } from "@/types/api";
 
 // Sentinel for the "All agents" option — base-ui Select needs a concrete value.
 const ALL_AGENTS = "__all__";
+
+/** Columns of the table, for the loading skeleton and the empty state's span. */
+const COLUMN_COUNT = 7;
 
 function truncateId(id: string): string {
   return id.length > 10 ? `${id.slice(0, 8)}…` : id;
@@ -294,7 +298,7 @@ export default function ContextsPage() {
         <div className="relative overflow-x-auto">
           <table
             className="w-full table-fixed border-separate border-spacing-0 text-sm"
-            style={{ minWidth: "980px" }}
+            style={{ minWidth: "1080px" }}
           >
             <thead>
               <tr className="bg-muted/30">
@@ -303,6 +307,9 @@ export default function ContextsPage() {
                 <Th className="w-[110px]">Owner</Th>
                 <Th className="w-[180px]">Client</Th>
                 <Th>Last message</Th>
+                <Th className="w-[100px]" align="right">
+                  Cost
+                </Th>
                 <Th className="w-[180px]">Context ID</Th>
               </tr>
             </thead>
@@ -310,7 +317,7 @@ export default function ContextsPage() {
               {showInitialLoading ? (
                 Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i}>
-                    {Array.from({ length: 6 }).map((__, j) => (
+                    {Array.from({ length: COLUMN_COUNT }).map((__, j) => (
                       <td key={j} className="border-border border-b px-3 py-3.5">
                         <Skeleton className="h-4 w-full max-w-40" />
                       </td>
@@ -319,7 +326,7 @@ export default function ContextsPage() {
                 ))
               ) : data.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-0">
+                  <td colSpan={COLUMN_COUNT} className="p-0">
                     <EmptyState
                       icon={MessagesSquare}
                       title={
@@ -412,6 +419,13 @@ export default function ContextsPage() {
                         {ctx.last_message_preview || "—"}
                       </span>
                     </Td>
+                    <Td className="text-right whitespace-nowrap tabular-nums">
+                      {typeof ctx.total_cost === "number" ? (
+                        formatCurrency(ctx.total_cost)
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </Td>
                     <Td>
                       <div className="flex min-w-0 items-center gap-1">
                         <span
@@ -461,15 +475,19 @@ export default function ContextsPage() {
 function Th({
   children,
   className,
+  align = "left",
 }: {
   children: React.ReactNode;
   className?: string;
+  /** "right" for numeric columns. */
+  align?: "left" | "right";
 }) {
   return (
     <th
       scope="col"
       className={
-        "border-border text-muted-foreground h-10 border-b px-3 text-left text-[0.7rem] font-medium tracking-wider uppercase " +
+        "border-border text-muted-foreground h-10 border-b px-3 text-[0.7rem] font-medium tracking-wider uppercase " +
+        (align === "right" ? "text-right " : "text-left ") +
         (className ?? "")
       }
     >

@@ -110,3 +110,67 @@ describe("ContextDetailPage refresh", () => {
     }
   });
 });
+
+describe("ContextDetailPage usage fields", () => {
+  /** The value shown under a summary field's label. */
+  const field = (label: string) =>
+    screen.getByText(label).nextElementSibling as HTMLElement;
+
+  it("shows how full the context window is and what the context has cost", async () => {
+    get.mockResolvedValueOnce(context({ context_percentage: 42.4, total_cost: 0.0042 }));
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+
+    expect(field("Context used")).toHaveTextContent("Context 42%");
+    const meter = screen.getByRole("meter", { name: "Context window used" });
+    expect(field("Context used")).toContainElement(meter);
+    expect(meter).toHaveAttribute("aria-valuenow", "42.4");
+    expect(field("Cost")).toHaveTextContent("$0.0042");
+  });
+
+  it("shows a dash for each when the API has no value", async () => {
+    get.mockResolvedValueOnce(context({ context_percentage: null, total_cost: null }));
+    const { unmount } = render(<ContextDetailPage />);
+    await screen.findByText("hello");
+
+    expect(field("Context used")).toHaveTextContent(/^—$/);
+    expect(field("Cost")).toHaveTextContent(/^—$/);
+    expect(screen.queryByRole("meter")).toBeNull();
+    unmount();
+
+    // Older API responses leave the keys out altogether.
+    get.mockResolvedValueOnce(context());
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+
+    expect(field("Context used")).toHaveTextContent(/^—$/);
+    expect(field("Cost")).toHaveTextContent(/^—$/);
+    expect(screen.queryByRole("meter")).toBeNull();
+  });
+
+  it("shows zero as a value, not as missing", async () => {
+    get.mockResolvedValueOnce(context({ context_percentage: 0, total_cost: 0 }));
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+
+    expect(field("Context used")).toHaveTextContent("Context 0%");
+    expect(field("Cost")).toHaveTextContent("$0.00");
+  });
+
+  it("updates both when Refresh reloads the context", async () => {
+    get.mockResolvedValueOnce(context({ context_percentage: 10, total_cost: null }));
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+    expect(field("Context used")).toHaveTextContent("Context 10%");
+    expect(field("Cost")).toHaveTextContent(/^—$/);
+
+    get.mockResolvedValueOnce(context({ context_percentage: 96, total_cost: 1.25 }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Refresh" })[0]);
+
+    await waitFor(() => expect(field("Context used")).toHaveTextContent("Context 96%"));
+    expect(field("Cost")).toHaveTextContent("$1.25");
+    expect(
+      screen.getByText("Context 96%").closest("[data-level]")
+    ).toHaveAttribute("data-level", "danger");
+  });
+});

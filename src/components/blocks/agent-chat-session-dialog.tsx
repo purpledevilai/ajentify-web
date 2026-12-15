@@ -124,6 +124,8 @@ export function AgentChatSessionDialog({
             title={agentName}
             onClose={() => onOpenChange(false)}
             classNames={{ root: "h-full" }}
+            // The org's own agent: show the context meter and what the test chat cost.
+            usage
           />
           <ClientToolResponseDialog responder={responder} />
         </AjentifyProvider>

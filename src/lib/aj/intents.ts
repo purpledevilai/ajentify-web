@@ -10,7 +10,7 @@ import type { IntegrationAccess } from "@/types/api";
  *
  * An intent is consumed once: the page calls `take…()` and gets the value and
  * clears it in the same step, so a later visit to the page does not reopen
- * the dialog.
+ * the dialog. One that no page took in time expires (`AJ_INTENT_MAX_AGE_MS`).
  */
 
 /** Connect a Google or Microsoft account for one product. */
@@ -32,6 +32,14 @@ export interface RegisterPhoneNumberIntent {
   twilio_account_sid: string | null;
 }
 
+/**
+ * How long an intent waits for its page. The tool navigates right after
+ * recording it, so a page that takes it does so within moments; one that is
+ * still there later belongs to a navigation that never landed, and must not
+ * open a dialog on some later visit.
+ */
+export const AJ_INTENT_MAX_AGE_MS = 30_000;
+
 interface AjIntentsState {
   connectIntegration: ConnectIntegrationIntent | null;
   registerPhoneNumber: RegisterPhoneNumberIntent | null;
@@ -42,26 +50,42 @@ export const useAjIntentsStore = create<AjIntentsState>(() => ({
   registerPhoneNumber: null,
 }));
 
+/** When each pending intent was recorded. Beside the store: no page renders from it. */
+const requestedAt: Partial<Record<keyof AjIntentsState, number>> = {};
+
+function request<K extends keyof AjIntentsState>(key: K, intent: NonNullable<AjIntentsState[K]>) {
+  requestedAt[key] = Date.now();
+  useAjIntentsStore.setState({ [key]: intent } as Pick<AjIntentsState, K>);
+}
+
+/** The pending intent under `key`, cleared; null when there is none or it has expired. */
+function take<K extends keyof AjIntentsState>(key: K): AjIntentsState[K] {
+  const intent = useAjIntentsStore.getState()[key];
+  if (!intent) return null;
+  const age = Date.now() - (requestedAt[key] ?? 0);
+  delete requestedAt[key];
+  useAjIntentsStore.setState({ [key]: null } as Pick<AjIntentsState, K>);
+  return age <= AJ_INTENT_MAX_AGE_MS ? intent : null;
+}
+
 export const ajIntents = {
   requestConnectIntegration(intent: ConnectIntegrationIntent) {
-    useAjIntentsStore.setState({ connectIntegration: intent });
+    request("connectIntegration", intent);
   },
-  /** The pending intent, cleared; null when there is none. */
+  /** The pending intent, cleared; null when there is none or it has expired. */
   takeConnectIntegration(): ConnectIntegrationIntent | null {
-    const intent = useAjIntentsStore.getState().connectIntegration;
-    if (intent) useAjIntentsStore.setState({ connectIntegration: null });
-    return intent;
+    return take("connectIntegration");
   },
   requestRegisterPhoneNumber(intent: RegisterPhoneNumberIntent) {
-    useAjIntentsStore.setState({ registerPhoneNumber: intent });
+    request("registerPhoneNumber", intent);
   },
-  /** The pending intent, cleared; null when there is none. */
+  /** The pending intent, cleared; null when there is none or it has expired. */
   takeRegisterPhoneNumber(): RegisterPhoneNumberIntent | null {
-    const intent = useAjIntentsStore.getState().registerPhoneNumber;
-    if (intent) useAjIntentsStore.setState({ registerPhoneNumber: null });
-    return intent;
+    return take("registerPhoneNumber");
   },
   reset() {
+    delete requestedAt.connectIntegration;
+    delete requestedAt.registerPhoneNumber;
     useAjIntentsStore.setState({ connectIntegration: null, registerPhoneNumber: null });
   },
 };

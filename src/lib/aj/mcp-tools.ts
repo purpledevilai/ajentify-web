@@ -261,8 +261,8 @@ function neverThrowing<A, R>(
 
 /**
  * Aj's organization-wide tools for MCP connections, keyed by the tool names in
- * the manifest (`src/lib/aj/manifest/mcp.json` until it is merged into
- * `ajentify.json`). They write through the store's actions, so the MCP pages
+ * the manifest (`ajentify.json`; `src/lib/aj/manifest/mcp.json` is this area's
+ * part of it). They write through the store's actions, so the MCP pages
  * show a change as soon as it is made.
  */
 export function createMcpToolHandlers(deps: AjToolDeps): ToolHandlers<McpTools> {

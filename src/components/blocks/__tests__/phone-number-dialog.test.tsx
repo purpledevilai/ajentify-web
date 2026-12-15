@@ -227,6 +227,23 @@ describe("PhoneNumberDialog", () => {
     });
   });
 
+  it("create: a form that opens with the number filled in starts the user in the auth token field", async () => {
+    render(
+      <PhoneNumberDialog
+        open
+        onOpenChange={vi.fn()}
+        initialValues={{ phone_number: "+61481613228", agent_id: "ag1" }}
+      />
+    );
+    // The one field that is theirs to type.
+    await waitFor(() => expect(screen.getByLabelText("Twilio Auth Token")).toHaveFocus());
+  });
+
+  it("create: an empty form starts in its first field, as before", async () => {
+    render(<PhoneNumberDialog open onOpenChange={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("Phone number")).toHaveFocus());
+  });
+
   it("create: initialValues wins over defaultAgentId, and a new formKey starts the form again", () => {
     const { rerender } = render(
       <PhoneNumberDialog

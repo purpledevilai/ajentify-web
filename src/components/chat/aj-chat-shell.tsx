@@ -48,6 +48,11 @@ import {
   type McpConnectionSummary,
   type PhoneNumberSummary,
 } from "@/lib/aj/summaries";
+import type { AjToolDeps } from "@/lib/aj/tool-result";
+import { createFilesystemToolHandlers, type FilesystemTools } from "@/lib/aj/filesystem-tools";
+import { createMcpToolHandlers, type McpTools } from "@/lib/aj/mcp-tools";
+import { createIntegrationToolHandlers, type IntegrationTools } from "@/lib/aj/integration-tools";
+import { createPhoneToolHandlers, type PhoneTools } from "@/lib/aj/phone-tools";
 import type {
   ApiAgent,
   ApiContext,
@@ -115,7 +120,14 @@ type AjTools = {
   list_json_documents: { args: NoArgs; result: unknown };
   list_stages: { args: NoArgs; result: unknown };
   list_models: { args: NoArgs; result: unknown };
-};
+} & AjWriteTools;
+
+/**
+ * The tools that change the user's organization, or hand the user the one
+ * step that is theirs (a provider's consent screen, a secret to type). Each
+ * area's handlers, result shapes and manifest entries live in `@/lib/aj`.
+ */
+type AjWriteTools = FilesystemTools & McpTools & IntegrationTools & PhoneTools;
 
 async function onAjentifyProxyRequest(request: AjentifyProxyRequest): Promise<unknown> {
   return api.post<unknown>("/ajentify-proxy", request);
@@ -975,11 +987,12 @@ export function buildDefaultToolsResult(tools: ApiDefaultTool[], args: ListDefau
  * `do_page_action` (which the SDK routes to the page hooks) needs a handler
  * here; a test holds the two files together.
  */
-export function createAjToolHandlers(deps: {
-  /** Client-side route change (the dashboard's `router.push`). */
-  navigateTo: (path: string) => void;
-}): ToolHandlers<AjTools> {
+export function createAjToolHandlers(deps: AjToolDeps): ToolHandlers<AjTools> {
   return {
+    ...createFilesystemToolHandlers(deps),
+    ...createMcpToolHandlers(deps),
+    ...createIntegrationToolHandlers(deps),
+    ...createPhoneToolHandlers(deps),
     navigate: ({ path, url, route }) => {
       const target = path ?? url ?? route;
       if (!target) {

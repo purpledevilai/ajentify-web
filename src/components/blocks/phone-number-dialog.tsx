@@ -92,6 +92,7 @@ export interface PhoneNumberDialogProps {
 }
 
 const NO_AGENT = "__none__";
+const AUTH_TOKEN_FIELD_ID = "phone-auth-token";
 
 const KNOWN_ERROR_CODES: Record<string, string> = {
   phone_number_exists: "That number is already registered.",
@@ -140,6 +141,13 @@ export function PhoneNumberDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
+        // A form that opens with the number already filled in (Aj did that)
+        // leaves the user one thing to type: start them in that field.
+        initialFocus={
+          !phoneNumber && initialValues?.phone_number
+            ? () => document.getElementById(AUTH_TOKEN_FIELD_ID) ?? true
+            : undefined
+        }
         className={
           isMobile
             ? "fixed inset-0 top-0 left-0 flex h-[100dvh] max-h-[100dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 ring-0 data-open:zoom-in-100 data-closed:zoom-out-100"
@@ -358,7 +366,7 @@ function PhoneNumberForm({
             {editing ? "Replace Twilio Auth Token" : "Twilio Auth Token"}
           </Label>
           <PasswordInput
-            id="phone-auth-token"
+            id={AUTH_TOKEN_FIELD_ID}
             autoComplete="off"
             value={authToken}
             onChange={(e) => setAuthToken(e.target.value)}

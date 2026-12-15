@@ -18,7 +18,7 @@ export function toMcpConnectionSummary(c: ApiMcpConnection) {
     requires_auth: c.requires_auth,
     selected_tools: (c.selected_tools ?? []).map((t) => ({
       name: t.name,
-      description: t.description ?? null,
+      description: shortDescription(t.description),
     })),
     stage_id: c.stage_id ?? null,
     logical_name: c.logical_name ?? null,
@@ -27,6 +27,22 @@ export function toMcpConnectionSummary(c: ApiMcpConnection) {
   };
 }
 export type McpConnectionSummary = ReturnType<typeof toMcpConnectionSummary>;
+
+/**
+ * A server's tool descriptions are its own text and can run to pages, and a
+ * connection is listed with every tool it has selected.
+ */
+export const MCP_SUMMARY_TOOL_DESCRIPTION_MAX_CHARS = 300;
+
+/** A description on one line, cut at `max` characters; null when there is none. */
+export function shortDescription(
+  description: string | null | undefined,
+  max: number = MCP_SUMMARY_TOOL_DESCRIPTION_MAX_CHARS
+): string | null {
+  const flat = (description ?? "").replace(/\s+/g, " ").trim();
+  if (!flat) return null;
+  return flat.length <= max ? flat : `${flat.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
 
 /** The host of a URL, or null when it does not parse. */
 export function hostOf(url: string): string | null {

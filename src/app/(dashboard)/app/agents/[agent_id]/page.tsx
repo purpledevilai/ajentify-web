@@ -68,6 +68,7 @@ import {
 } from "@/lib/filesystems/snippet";
 import { filesystemToolIds, unionToolIds } from "@/lib/filesystems/tools";
 import { useModelsStore } from "@/lib/stores/models-store";
+import { selectableModels } from "@/lib/models";
 import { usePdStore } from "@/lib/stores/parameter-definitions-store";
 import {
   schedulesActions,
@@ -611,7 +612,8 @@ export default function AgentBuilderPage() {
             ? { tool_id: id, name: t.name, source: t.source, description: t.description }
             : { tool_id: id, name: null, source: "unknown" };
         }),
-        available_models: models.map((m) => ({
+        // Decommissioned models are left out: the API refuses to select them.
+        available_models: selectableModels(models).map((m) => ({
           model: m.model,
           model_provider: m.model_provider,
         })),
@@ -1086,16 +1088,29 @@ export default function AgentBuilderPage() {
             <SelectValue placeholder="Select a model" />
           </SelectTrigger>
           <SelectContent>
-            {models.map((m) => (
+            {selectableModels(models, form.model_id).map((m) => (
               <SelectItem key={m.model} value={m.model}>
                 {m.model}{" "}
                 <span className="text-muted-foreground text-xs">
-                  ({m.model_provider})
+                  ({m.model_provider}
+                  {m.is_decommissioned ? ", decommissioned" : ""})
                 </span>
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {models.find((m) => m.model === form.model_id)?.is_decommissioned && (
+          <div
+            role="alert"
+            className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+          >
+            <Info className="text-destructive mt-0.5 size-4 shrink-0" />
+            <p className="text-sm">
+              {form.model_id} has been shut down by its provider. Conversations
+              with this agent fail until you choose another model.
+            </p>
+          </div>
+        )}
         {(() => {
           const selectedModel = models.find((m) => m.model === form.model_id);
           if (!selectedModel?.is_realtime) return null;

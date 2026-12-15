@@ -33,6 +33,7 @@ import { useDataWindowsStore } from "@/lib/stores/data-windows-store";
 import { useJsonDocumentsStore } from "@/lib/stores/json-documents-store";
 import { useStagesStore } from "@/lib/stores/stages-store";
 import { useModelsStore } from "@/lib/stores/models-store";
+import { selectableModels } from "@/lib/models";
 import { useMcpConnectionsStore } from "@/lib/stores/mcp-connections-store";
 import { useFilesystemsStore } from "@/lib/stores/filesystems-store";
 import { usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
@@ -1100,7 +1101,8 @@ export function createAjToolHandlers(deps: {
     },
     list_models: async () => {
       await useModelsStore.getState().ensureLoaded();
-      return useModelsStore.getState().data;
+      // Only models that can still be selected (not shut down by their provider).
+      return selectableModels(useModelsStore.getState().data);
     },
   };
 }
@@ -1164,6 +1166,8 @@ export function AjChatPanel({ children }: { children: React.ReactNode }) {
       desktopVariant="inline"
       title="Aj"
       classNames={{ root: "flex-1 min-h-0" }}
+      // How full Aj's context is. Not the cost: Aj runs on Ajentify's account.
+      usage={{ percentage: true }}
     >
       {children}
     </ChatPanel>

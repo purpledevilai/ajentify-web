@@ -32,6 +32,7 @@ import { ApiError, getErrorMessage } from "@/lib/api/errors";
 import { useAuthStore } from "@/lib/stores/auth-store";
 import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useModelsStore } from "@/lib/stores/models-store";
+import { ContextUsage } from "@/components/primitives/context-usage";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { chatWebsocketUrl } from "@/lib/session/start-agent-session";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
@@ -576,6 +577,11 @@ function ChatPageInner({
             <h1 className="truncate text-sm font-medium">{headerAgentName}</h1>
           </div>
           <div className="flex items-center gap-1">
+            <ContextUsage
+              percentage={chat.usage?.contextPercentage}
+              cost={chat.usage?.totalCost}
+              className="mr-2"
+            />
             <Button
               type="button"
               variant="ghost"

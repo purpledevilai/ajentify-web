@@ -194,6 +194,121 @@ describe("PhoneNumberDialog", () => {
     expect(await screen.findByText("That number is already registered.")).toBeInTheDocument();
   });
 
+  it("create: starts from initialValues, with the auth token always left for the user", async () => {
+    render(
+      <PhoneNumberDialog
+        open
+        onOpenChange={vi.fn()}
+        initialValues={{
+          phone_number: "+61481613228",
+          friendly_name: "Sales line",
+          agent_id: "ag1",
+          twilio_account_sid: SID,
+        }}
+      />
+    );
+    expect((screen.getByLabelText("Phone number") as HTMLInputElement).value).toBe("+61481613228");
+    expect((screen.getByLabelText("Friendly name") as HTMLInputElement).value).toBe("Sales line");
+    expect((screen.getByLabelText("Twilio Account SID") as HTMLInputElement).value).toBe(SID);
+    expect(screen.getByRole("combobox", { name: "Answering agent" })).toHaveTextContent("Ariel");
+    expect((screen.getByLabelText("Twilio Auth Token") as HTMLInputElement).value).toBe("");
+    const submit = screen.getByRole("button", { name: "Connect" });
+    expect(submit).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Twilio Auth Token"), { target: { value: "tok" } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toEqual({
+      phone_number: "+61481613228",
+      twilio_auth_token: "tok",
+      friendly_name: "Sales line",
+      twilio_account_sid: SID,
+      agent_id: "ag1",
+    });
+  });
+
+  it("create: initialValues wins over defaultAgentId, and a new formKey starts the form again", () => {
+    const { rerender } = render(
+      <PhoneNumberDialog
+        open
+        onOpenChange={vi.fn()}
+        defaultAgentId="ag2"
+        initialValues={{ phone_number: "+61481613228", agent_id: "ag1" }}
+        formKey={1}
+      />
+    );
+    expect(screen.getByRole("combobox", { name: "Answering agent" })).toHaveTextContent("Ariel");
+    fireEvent.change(screen.getByLabelText("Twilio Auth Token"), { target: { value: "tok" } });
+
+    rerender(
+      <PhoneNumberDialog
+        open
+        onOpenChange={vi.fn()}
+        defaultAgentId="ag2"
+        initialValues={{ phone_number: "+14155550100" }}
+        formKey={2}
+      />
+    );
+    expect((screen.getByLabelText("Phone number") as HTMLInputElement).value).toBe("+14155550100");
+    // A typed token does not survive the restart.
+    expect((screen.getByLabelText("Twilio Auth Token") as HTMLInputElement).value).toBe("");
+  });
+
+  it("create: reports what the form holds, with whether a token was typed and never the token", () => {
+    const onStateChange = vi.fn();
+    render(
+      <PhoneNumberDialog
+        open
+        onOpenChange={vi.fn()}
+        initialValues={{ phone_number: "+61 481 613 228", twilio_account_sid: SID }}
+        onStateChange={onStateChange}
+      />
+    );
+    expect(onStateChange).toHaveBeenLastCalledWith({
+      phone_number: "+61481613228",
+      phone_number_valid: true,
+      friendly_name: null,
+      agent_id: null,
+      has_twilio_account_sid: true,
+      twilio_account_sid_valid: true,
+      auth_token_entered: false,
+      submitting: false,
+      error: null,
+    });
+
+    fireEvent.change(screen.getByLabelText("Twilio Auth Token"), { target: { value: "s3cret-tok" } });
+    fireEvent.change(screen.getByLabelText("Friendly name"), { target: { value: " Sales " } });
+    fireEvent.change(screen.getByLabelText("Phone number"), { target: { value: "0481" } });
+    expect(onStateChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        phone_number: "0481",
+        phone_number_valid: false,
+        friendly_name: "Sales",
+        auth_token_entered: true,
+      })
+    );
+    const reported = JSON.stringify(onStateChange.mock.calls);
+    expect(reported).not.toContain("s3cret-tok");
+    expect(reported).not.toContain(SID);
+  });
+
+  it("edit: ignores initialValues and reports nothing", () => {
+    const onStateChange = vi.fn();
+    render(
+      <PhoneNumberDialog
+        open
+        onOpenChange={vi.fn()}
+        phoneNumber={number()}
+        initialValues={{ phone_number: "+61481613228", friendly_name: "Other", twilio_account_sid: SID }}
+        onStateChange={onStateChange}
+      />
+    );
+    expect(screen.getByText("+61400000000")).toBeInTheDocument();
+    expect((screen.getByLabelText("Friendly name") as HTMLInputElement).value).toBe("Front desk");
+    expect((screen.getByLabelText("Twilio Account SID") as HTMLInputElement).value).toBe("");
+    expect(onStateChange).not.toHaveBeenCalled();
+  });
+
   it("edit: keeps the token when blank, replaces it when typed, never clears it", async () => {
     const existing = number();
     render(<PhoneNumberDialog open onOpenChange={vi.fn()} phoneNumber={existing} />);

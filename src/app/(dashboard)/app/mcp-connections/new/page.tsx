@@ -1,9 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { ArrowLeft, Check, Loader2, Lock } from "lucide-react";
+import { useDoPageAction, useGetPageData } from "@ajentify/chat";
 import { cn } from "@/lib/utils";
 import { MCP_QUICK_ADD_PRESETS, type McpQuickAddPreset } from "@/lib/constants/mcp-quick-add";
 import { Button } from "@/components/primitives/button";
@@ -14,11 +15,26 @@ import { BuilderSection } from "@/components/blocks/builder-section";
 import { McpToolPicker } from "@/components/blocks/mcp-tool-picker";
 import { discoverMcp, listMcpTools, startMcpOAuth } from "@/lib/mcp/connect";
 import { mcpConnectionsActions } from "@/lib/stores/mcp-connections-store";
+import { NEW_MCP_CONNECTION_PATH, toMcpPageTools, withoutMcpUrl } from "@/lib/aj/mcp-tools";
+import { hostOf } from "@/lib/aj/summaries";
+import { fail } from "@/lib/aj/tool-result";
 import { getErrorMessage } from "@/lib/api/errors";
 import type { McpToolDef } from "@/types/api";
 
-export default function NewMcpConnectionPage() {
+/** A `?mcp_url=` value the form takes: an http(s) URL, else nothing. */
+function prefillUrlOf(value: string | null): string {
+  const raw = (value ?? "").trim();
+  try {
+    const { protocol } = new URL(raw);
+    return protocol === "https:" || protocol === "http:" ? raw : "";
+  } catch {
+    return "";
+  }
+}
+
+function NewMcpConnection() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [name, setName] = useState("");
   const [mcpUrl, setMcpUrl] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -38,6 +54,34 @@ export default function NewMcpConnectionPage() {
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
   const [highlight, setHighlight] = useState(false);
+
+  // `?name=` and `?mcp_url=` fill the form once: Aj's create_mcp_connection
+  // opens the page this way when the server needs a sign-in, which only the
+  // user can do. Taken during render so the form never shows empty first, and
+  // again when the page is already open and a new pair arrives.
+  const prefillName = searchParams.get("name");
+  const prefillUrl = searchParams.get("mcp_url");
+  const prefillKey =
+    prefillName === null && prefillUrl === null ? null : JSON.stringify([prefillName, prefillUrl]);
+  const [takenPrefill, setTakenPrefill] = useState<string | null>(null);
+  if (prefillKey !== takenPrefill) {
+    setTakenPrefill(prefillKey);
+    if (prefillKey !== null) {
+      const nextName = (prefillName ?? "").trim();
+      const nextUrl = prefillUrlOf(prefillUrl);
+      if (nextName) setName(nextName);
+      if (nextUrl) {
+        setMcpUrl(nextUrl);
+        setPresetId(MCP_QUICK_ADD_PRESETS.find((p) => p.mcpUrl === nextUrl)?.id ?? null);
+      }
+      setTools(null);
+      setError(null);
+    }
+  }
+  useEffect(() => {
+    // The URL can carry a key: it does not stay in the address bar or the history.
+    if (prefillKey !== null) router.replace(NEW_MCP_CONNECTION_PATH);
+  }, [prefillKey, router]);
 
   function applyPreset(preset: McpQuickAddPreset) {
     setName(preset.name);
@@ -102,6 +146,52 @@ export default function NewMcpConnectionPage() {
       setSaving(false);
     }
   }
+
+  // --- Aj page hooks --------------------------------------------------------
+  const preset = MCP_QUICK_ADD_PRESETS.find((p) => p.id === presetId) ?? null;
+
+  useGetPageData(
+    () => ({
+      data: {
+        page: "new_mcp_connection",
+        name,
+        // Only the host: an MCP URL can carry a key in its path or query.
+        mcp_host: hostOf(mcpUrl.trim()),
+        has_mcp_url: mcpUrl.trim().length > 0,
+        preset: preset ? { id: preset.id, name: preset.name } : null,
+        connecting,
+        saving,
+        error: error ? withoutMcpUrl(error, mcpUrl) : null,
+        // Set once a server that needs no sign-in has listed its tools.
+        discovered: tools ? toMcpPageTools(tools, selected) : null,
+        selected: tools ? selected : null,
+        next_user_step: tools
+          ? "switch tools on or off, then click Save connection, which creates the connection"
+          : canConnect
+            ? "click Connect; a server that requires a sign-in then sends the browser to that server"
+            : "fill in the name and the MCP URL, then click Connect",
+        quick_add_presets: MCP_QUICK_ADD_PRESETS.map((p) => ({
+          id: p.id,
+          name: p.name,
+          mcp_url: p.mcpUrl,
+          description: p.description,
+        })),
+        note:
+          "This form is the user's own way to connect an MCP server, and where a sign-in at the server starts. To connect a server, call the organization-wide tool create_mcp_connection rather than filling this form: it creates the connection at once when the server needs no sign-in, and opens this page with the name and URL filled in when it does. Connect and Save connection are the user's clicks and this page has no actions. Connect asks the server whether it requires a sign-in: if so the browser goes to the server for the user to sign in and comes back to the new connection's page, saved with no tools selected (set_mcp_connection_tools selects them); if not, the server's tools are listed here and Save connection creates the connection. Only the URL's host is shown because a URL can contain a key: never ask the user to paste such a URL into the chat. quick_add_presets are servers known to work, with URLs that are public.",
+      },
+      actions: {},
+    }),
+    [name, mcpUrl, preset, connecting, saving, error, tools, selected, canConnect]
+  );
+
+  useDoPageAction(
+    async (key) =>
+      fail(
+        `unknown action: ${key}. This page has no actions: connect a server with the tool create_mcp_connection, and the clicks on this page are the user's.`,
+        "unknown_action"
+      ),
+    []
+  );
 
   return (
     <div className="space-y-6">
@@ -226,5 +316,14 @@ export default function NewMcpConnectionPage() {
         </BuilderSection>
       )}
     </div>
+  );
+}
+
+export default function NewMcpConnectionPage() {
+  return (
+    // useSearchParams needs a Suspense boundary to prerender.
+    <Suspense fallback={null}>
+      <NewMcpConnection />
+    </Suspense>
   );
 }

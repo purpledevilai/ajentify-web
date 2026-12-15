@@ -1,0 +1,71 @@
+{
+  "tools": {
+    "create_mcp_connection": {
+      "name": "create_mcp_connection",
+      "description": "Connect an external MCP server to the active organization by its URL. A server that needs no sign-in is connected immediately: the connection is created with every tool the server offers selected (or only `tool_names`), and the result has `mcp_connection` (id, name, the server's host, the selected tools) and `available_tools` (the name and a shortened description of every tool the server offers). A server that requires an OAuth sign-in is not connected by this call: the dashboard opens the New MCP connection page with the name and URL filled in and the result has `status: \"waiting_for_user\"`. The user clicks Connect there and signs in at the server; after that the connection exists with no tools selected, list_mcp_connections finds it and set_mcp_connection_tools chooses its tools. Never ask the user to paste a URL that contains a key or token into the chat: when the server's URL carries a secret, navigate to /app/mcp-connections/new?name=<name> instead and the user types the URL on the page. A connection's tools reach an agent only once the connection is attached to that agent.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The label the connection gets in the dashboard, usually the server's product name, e.g. \"Linear\"."
+          },
+          "mcp_url": {
+            "type": "string",
+            "description": "The full https:// (or http://) URL of the MCP server's endpoint, e.g. \"https://mcp.example.com/mcp\". Must not be a URL that contains a key or token."
+          },
+          "tool_names": {
+            "type": ["array", "null"],
+            "items": { "type": "string" },
+            "description": "The names of the server's tools to select. null selects every tool the server offers; an empty list selects none. A name the server does not offer fails the call, creates nothing, and the error lists the names that exist. Ignored when the server requires a sign-in."
+          }
+        },
+        "required": ["name", "mcp_url"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "list_mcp_server_tools": {
+      "name": "list_mcp_server_tools",
+      "description": "Ask the server of an MCP connection which tools it offers now. Read-only: nothing is changed. Returns `mcp_connection_id`, `selected` (the names of the tools the connection exposes to agents today), `available_tools` (the name and a shortened description of every tool the server offers) and `needs_reauth`. When `needs_reauth` is true the server refused the stored sign-in: `available_tools` is then only the saved selection, and the user has to reconnect on the connection's page, /app/mcp-connections/<mcp_connection_id>, with its Reconnect button.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "mcp_connection_id": {
+            "type": "string",
+            "description": "The id of the MCP connection, as returned by list_mcp_connections or create_mcp_connection."
+          }
+        },
+        "required": ["mcp_connection_id"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "set_mcp_connection_tools": {
+      "name": "set_mcp_connection_tools",
+      "description": "Replace the set of tools an MCP connection exposes to agents. Takes effect immediately for every agent the connection is attached to. `tool_names` is the complete new selection, not an addition: a tool left out is deselected. Every name must be a tool the server offers (list_mcp_server_tools returns them); with an unknown name nothing is changed and the error lists the names that exist. Returns `mcp_connection` with the new selection, and a `note` when the connection is managed by a stage, whose next deploy sets the selection back to its manifest.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "mcp_connection_id": {
+            "type": "string",
+            "description": "The id of the MCP connection, as returned by list_mcp_connections or create_mcp_connection."
+          },
+          "tool_names": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The names of all the tools the connection should expose from now on. An empty list deselects every tool."
+          }
+        },
+        "required": ["mcp_connection_id", "tool_names"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    }
+  },
+  "prompt_reference": [
+    "- `create_mcp_connection(name, mcp_url, tool_names?)`: connect an MCP server by URL. A server without sign-in is connected at once with its tools selected; for one with OAuth it opens the New MCP connection page filled in, and the user clicks Connect and signs in.",
+    "- `list_mcp_server_tools(mcp_connection_id)`: the tools a connection's server offers now and which of them are selected.",
+    "- `set_mcp_connection_tools(mcp_connection_id, tool_names)`: replace the tools a connection exposes to agents with exactly this list. Takes effect immediately."
+  ]
+}

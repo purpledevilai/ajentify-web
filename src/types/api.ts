@@ -102,6 +102,12 @@ export interface ApiLLMModel {
   use_responses_api?: boolean;
   is_realtime?: boolean;
   is_transcription?: boolean;
+  /**
+   * The provider has shut this model down. It is still listed so existing
+   * agents and usage records resolve, but the API refuses to select it and a
+   * conversation on it fails. Offer it in a selector only as the current value.
+   */
+  is_decommissioned?: boolean;
 }
 
 export interface ApiParameterDefinition {

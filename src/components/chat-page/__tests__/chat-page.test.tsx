@@ -29,6 +29,7 @@ const { router, nav, toast, sdk, agents, org, auth, contextsGet } = vi.hoisted((
     messages: [] as unknown[],
     agent: null as { agent_id: string; agent_name: string } | null,
     history: [] as unknown[],
+    usage: null as { contextPercentage: number | null; totalCost: number | null; lastInvocationCost: number | null } | null,
     send: vi.fn(async () => {}),
     cancel: vi.fn(async () => ({ success: true, cancelled: true })),
     switchTo: vi.fn(async () => {}),
@@ -78,6 +79,7 @@ vi.mock("@ajentify/chat", () => ({
     isPreparingNewChat: sdk.status === "draft",
     isWaitingForResponse: false,
     subagentRuns: {},
+    usage: sdk.usage,
     canCancel: sdk.status === "streaming",
     isCancelling: false,
     send: sdk.send,
@@ -154,6 +156,7 @@ beforeEach(() => {
   sdk.messages = [];
   sdk.agent = null;
   sdk.history = [];
+  sdk.usage = null;
   for (const k of ["send", "switchTo", "createNew", "clearCurrent", "load", "ensureLoaded"] as const) {
     sdk[k].mockClear();
   }
@@ -325,6 +328,41 @@ describe("ChatPage — existing conversation (/app/chat/[id])", () => {
     expect(sdk.createNew).toHaveBeenCalledTimes(1);
     // Must not bounce the user back to the old conversation.
     expect(router.replace).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatPage — context usage in the header", () => {
+  it("shows nothing until the SDK has usage", async () => {
+    sdk.status = "connected";
+    sdk.liveContextId = "c1";
+    await renderExisting("c1");
+    expect(screen.queryByRole("meter")).not.toBeInTheDocument();
+  });
+
+  it("shows how full the context is and what the conversation has cost", async () => {
+    sdk.status = "connected";
+    sdk.liveContextId = "c1";
+    sdk.usage = { contextPercentage: 42.4, totalCost: 0.1284, lastInvocationCost: 0.01 };
+    const { rerender } = await renderExisting("c1");
+    const meter = screen.getByRole("meter", { name: "Context window used" });
+    expect(meter).toHaveAttribute("aria-valuetext", "42%");
+    expect(screen.getByText("Context 42%")).toBeInTheDocument();
+    expect(screen.getByText("$0.13")).toBeInTheDocument();
+
+    // The next turn's on_context_usage frame moves both.
+    sdk.usage = { contextPercentage: 96, totalCost: 0.5, lastInvocationCost: 0.37 };
+    rerender(<ChatPage contextId="c1" />);
+    expect(screen.getByText("Context 96%")).toBeInTheDocument();
+    expect(screen.getByText("$0.50")).toBeInTheDocument();
+  });
+
+  it("shows the meter alone when no cost has been recorded", async () => {
+    sdk.status = "connected";
+    sdk.liveContextId = "c1";
+    sdk.usage = { contextPercentage: 3, totalCost: null, lastInvocationCost: null };
+    await renderExisting("c1");
+    expect(screen.getByText("Context 3%")).toBeInTheDocument();
+    expect(screen.queryByText(/^\$/)).not.toBeInTheDocument();
   });
 });
 

@@ -40,15 +40,20 @@ import { usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
 import { useSchedulesStore } from "@/lib/stores/schedules-store";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { useAuthStore } from "@/lib/stores/auth-store";
+import {
+  toFilesystemSummary,
+  toMcpConnectionSummary,
+  toPhoneNumberSummary,
+  type FilesystemSummary,
+  type McpConnectionSummary,
+  type PhoneNumberSummary,
+} from "@/lib/aj/summaries";
 import type {
   ApiAgent,
   ApiContext,
   ApiContextMessage,
   ApiDefaultTool,
-  ApiFilesystem,
-  ApiMcpConnection,
   ApiOrgContextSummary,
-  ApiPhoneNumber,
   ApiSchedule,
   ContextOwnerKind,
 } from "@/types/api";
@@ -117,69 +122,17 @@ async function onAjentifyProxyRequest(request: AjentifyProxyRequest): Promise<un
 }
 
 // --- What the list tools hand to Aj ------------------------------------------
-// Aj's conversation is stored and sent to a model provider, so each summary
-// picks its fields explicitly: a credential the API adds to a row later can
-// never ride along.
-
-/**
- * An MCP connection without its OAuth material (`access_token`,
- * `refresh_token`, `token_endpoint`, `client_id`, `issuer`). Only the server's
- * host is given: MCP URLs can carry a key in their path or query.
- */
-export function toMcpConnectionSummary(c: ApiMcpConnection) {
-  return {
-    mcp_connection_id: c.mcp_connection_id,
-    name: c.name,
-    mcp_host: hostOf(c.mcp_url),
-    requires_auth: c.requires_auth,
-    selected_tools: (c.selected_tools ?? []).map((t) => ({
-      name: t.name,
-      description: t.description ?? null,
-    })),
-    stage_id: c.stage_id ?? null,
-    logical_name: c.logical_name ?? null,
-    created_at: c.created_at,
-    updated_at: c.updated_at,
-  };
-}
-export type McpConnectionSummary = ReturnType<typeof toMcpConnectionSummary>;
-
-function hostOf(url: string): string | null {
-  try {
-    return new URL(url).host || null;
-  } catch {
-    return null;
-  }
-}
-
-/** `root_path` is the path agents use: the filesystem id is the root segment. */
-export function toFilesystemSummary(f: ApiFilesystem) {
-  return {
-    filesystem_id: f.filesystem_id,
-    name: f.name,
-    description: f.description,
-    root_path: `/${f.filesystem_id}`,
-    created_at: f.created_at,
-    updated_at: f.updated_at,
-  };
-}
-export type FilesystemSummary = ReturnType<typeof toFilesystemSummary>;
-
-/** A phone number without anything from the Twilio account behind it. */
-export function toPhoneNumberSummary(n: ApiPhoneNumber, agentNames: Map<string, string>) {
-  return {
-    phone_number_id: n.phone_number_id,
-    phone_number: n.phone_number,
-    friendly_name: n.friendly_name,
-    provider: n.provider,
-    ownership: n.ownership,
-    agent_id: n.agent_id,
-    agent_name: n.agent_id ? (agentNames.get(n.agent_id) ?? null) : null,
-    created_at: n.created_at,
-    updated_at: n.updated_at,
-  };
-}
-export type PhoneNumberSummary = ReturnType<typeof toPhoneNumberSummary>;
+// The summaries of MCP connections, filesystems and phone numbers live in
+// `@/lib/aj/summaries`, shared with the tools that write. Re-exported here for
+// the callers that already import them from the shell.
+export {
+  toMcpConnectionSummary,
+  toFilesystemSummary,
+  toPhoneNumberSummary,
+  type McpConnectionSummary,
+  type FilesystemSummary,
+  type PhoneNumberSummary,
+};
 
 export function toScheduleSummary(s: ApiSchedule, agentNames: Map<string, string>) {
   return {

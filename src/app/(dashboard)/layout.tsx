@@ -7,6 +7,8 @@ import { TopBar } from "@/components/blocks/top-bar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRequireAuth } from "@/lib/auth/use-require-auth";
 import { AjChatProvider, AjChatPanel } from "@/components/chat/aj-chat-shell";
+import { AjPanelInset } from "@/components/chat/aj-panel-inset";
+import { useDialogCoversPage } from "@/lib/aj/panel-inset";
 import { cn } from "@/lib/utils";
 
 /**
@@ -30,6 +32,7 @@ export default function DashboardLayout({
   const router = useRouter();
   const pathname = usePathname();
   const { bootstrapped, user } = useRequireAuth();
+  const dialogCoversPage = useDialogCoversPage();
 
   // Gate: dashboard requires at least one organization.
   useEffect(() => {
@@ -66,13 +69,24 @@ export default function DashboardLayout({
     // The `AjentifyProvider` wraps the entire dashboard column so the
     // TopBar's `<AjChatToggle />` and the docked `<AjChatPanel />` share
     // the same chat state via `useChatPanel()`.
+    // A dialog that opens while Aj is docked stays beside the panel
+    // (`ui/dialog.tsx`), and the user can go back and forth between the two.
+    // Everything its backdrop covers is `inert` meanwhile, so the keyboard
+    // cannot leave the panel for the page underneath: the sidebar and the top
+    // bar through `contents` wrappers, which add no box to the layout.
     <AjChatProvider>
       <div className="flex h-screen overflow-hidden">
-        <SidebarNav className="hidden md:flex" />
+        <div className="contents" inert={dialogCoversPage}>
+          <SidebarNav className="hidden md:flex" />
+        </div>
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <TopBar />
+          <div className="contents" inert={dialogCoversPage}>
+            <TopBar />
+          </div>
           <AjChatPanel>
+            <AjPanelInset />
             <main
+              inert={dialogCoversPage}
               className={cn(
                 "flex-1",
                 isFullBleed(pathname)

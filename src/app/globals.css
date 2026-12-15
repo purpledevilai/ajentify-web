@@ -148,6 +148,21 @@
   .font-display {
     font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
   }
+  /* A dialog backdrop while the Aj panel is docked (`ui/dialog.tsx`). The
+   * panel fills the bottom right corner of the viewport, under the top bar:
+   * the backdrop keeps everything else and is cut out there, so the panel is
+   * neither dimmed nor blurred and takes its own clicks. `@/lib/aj/panel-inset`
+   * sets the two variables on <html>. */
+  .clip-beside-aj-panel {
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% var(--aj-panel-top, 0px),
+      calc(100% - var(--aj-panel-inset, 0px)) var(--aj-panel-top, 0px),
+      calc(100% - var(--aj-panel-inset, 0px)) 100%,
+      0 100%
+    );
+  }
 }
 
 @layer base {

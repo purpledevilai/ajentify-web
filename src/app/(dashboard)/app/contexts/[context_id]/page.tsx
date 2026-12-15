@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { useGetPageData } from "@ajentify/chat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/primitives/button";
+import { ContextUsage } from "@/components/primitives/context-usage";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CopyButton } from "@/components/blocks/copy-button";
 import { ContextVoiceSessionDialog } from "@/components/blocks/context-voice-session-dialog";
@@ -16,7 +17,7 @@ import { getErrorMessage } from "@/lib/api/errors";
 import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useModelsStore } from "@/lib/stores/models-store";
 import { formatDateTime } from "@/lib/utils/date";
-import { cn } from "@/lib/utils";
+import { cn, formatCurrency } from "@/lib/utils";
 import type { ApiContext, ApiContextMessage } from "@/types/api";
 
 /**
@@ -121,10 +122,12 @@ function HeaderField({
   href,
 }: {
   label: string;
-  value: string;
+  /** A string (also used as the hover title) or any node, e.g. a meter. */
+  value: React.ReactNode;
   copyable?: string;
   href?: string;
 }) {
+  const title = typeof value === "string" ? value : undefined;
   return (
     <div className="min-w-0">
       <p className="text-muted-foreground text-[0.7rem] font-medium tracking-wider uppercase">
@@ -135,14 +138,14 @@ function HeaderField({
           <Link
             href={href}
             className="text-primary truncate font-mono text-sm hover:underline"
-            title={value}
+            title={title}
           >
             {value}
           </Link>
         ) : (
           <span
             className={cn("truncate text-sm", copyable && "font-mono")}
-            title={value}
+            title={title}
           >
             {value || "—"}
           </span>
@@ -389,6 +392,27 @@ export default function ContextDetailPage() {
                 copyable={context.client_id || undefined}
               />
               <HeaderField label="Model" value={context.model_id || "—"} />
+              <HeaderField
+                label="Context used"
+                value={
+                  typeof context.context_percentage === "number" ? (
+                    <ContextUsage
+                      percentage={context.context_percentage}
+                      className="text-foreground text-sm"
+                    />
+                  ) : (
+                    "—"
+                  )
+                }
+              />
+              <HeaderField
+                label="Cost"
+                value={
+                  typeof context.total_cost === "number"
+                    ? formatCurrency(context.total_cost)
+                    : "—"
+                }
+              />
               <HeaderField
                 label="Created"
                 value={formatDateTime(context.created_at)}

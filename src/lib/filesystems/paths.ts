@@ -141,6 +141,34 @@ export function externalPath(filesystemId: string, internal: string): string {
 }
 
 /**
+ * The reverse of `externalPath`: `/<filesystem_id>/a/b` → that id and `/a/b`,
+ * `/<filesystem_id>` → that id and the root. Null when the path is not
+ * absolute or names no filesystem (`/`). The internal part is not validated.
+ */
+export function splitExternalPath(
+  external: string
+): { filesystemId: string; path: string } | null {
+  if (!external.startsWith("/")) return null;
+  const rest = external.slice(1);
+  const slash = rest.indexOf("/");
+  const filesystemId = slash === -1 ? rest : rest.slice(0, slash);
+  if (!filesystemId) return null;
+  return {
+    filesystemId,
+    path: slash === -1 ? ROOT_PATH : rest.slice(slash),
+  };
+}
+
+/**
+ * The internal path for a path given in either form inside one filesystem:
+ * `/<filesystemId>/a` → `/a`; anything else is taken as internal already.
+ */
+export function toInternalPath(filesystemId: string, path: string): string {
+  const split = splitExternalPath(path);
+  return split && split.filesystemId === filesystemId ? split.path : path;
+}
+
+/**
  * Breadcrumb segments for an internal path, each with its own internal
  * path so the UI can navigate to any ancestor. Root is always first.
  */

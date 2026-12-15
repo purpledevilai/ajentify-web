@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import type { ApiAgent, ApiIntegration, ApiIntegrationType } from "@/types/api";
 
 // --- next/navigation -------------------------------------------------------
@@ -72,6 +72,7 @@ import {
   useIntegrationTypesStore,
 } from "@/lib/stores/integrations-store";
 import { useOrgStore } from "@/lib/stores/org-store";
+import { ajIntents, useAjIntentsStore } from "@/lib/aj/intents";
 
 const TYPES: ApiIntegrationType[] = [
   { type: "gmail", provider: "google", label: "Gmail", resource: "gmail", access_options: ["read", "write"] },
@@ -167,6 +168,7 @@ beforeEach(() => {
   doPageAction = null;
   useIntegrationsStore.getState().reset();
   useIntegrationTypesStore.getState().reset();
+  ajIntents.reset();
   useOrgStore.setState({ activeOrgId: "o1" });
   originalLocation = window.location;
   Object.defineProperty(window, "location", {
@@ -532,5 +534,388 @@ describe("/app/integrations page", () => {
     expect(dialog).toHaveTextContent("Outlook · sam@contoso.com");
     // Nothing is deleted until the user confirms.
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  // --- Aj opens the connect dialog filled in -----------------------------------
+
+  /** `open_dialog` of the page state, once the dialog's form has reported. */
+  const openDialog = () => getPageData!().data.open_dialog as Record<string, unknown> | null;
+
+  describe("an intent left by Aj's connect_integration tool", () => {
+    it("is taken on arrival: the dialog opens with the product selected and the access ticked", async () => {
+      ajIntents.requestConnectIntegration({ type: "google_sheets", access: ["read"] });
+      await renderPage();
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Connect an integration")).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Google Sheets" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(within(dialog).getByRole("button", { name: "Gmail" })).toHaveAttribute(
+        "aria-pressed",
+        "false"
+      );
+      expect(within(dialog).getByRole("checkbox", { name: /^Read/ })).toBeChecked();
+      expect(within(dialog).getByRole("checkbox", { name: /^Write/ })).not.toBeChecked();
+      // Taken, so it is gone.
+      expect(useAjIntentsStore.getState().connectIntegration).toBeNull();
+
+      // All that is left for the user is the click and the provider's consent.
+      expect(authUrl).not.toHaveBeenCalled();
+      authUrl.mockResolvedValue({ auth_url: "https://accounts.google.com/o/oauth2/v2/auth?state=aj" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google" }));
+      await waitFor(() =>
+        expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?state=aj")
+      );
+      expect(authUrl).toHaveBeenCalledWith({ type: "google_sheets", access: ["read"], org_id: "o1" });
+    });
+
+    it("is taken when it arrives while the page is already open", async () => {
+      await renderPage();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      act(() => ajIntents.requestConnectIntegration({ type: "outlook", access: ["read", "write"] }));
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("button", { name: "Outlook" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(within(dialog).getByRole("checkbox", { name: /^Read/ })).toBeChecked();
+      expect(within(dialog).getByRole("checkbox", { name: /^Write/ })).toBeChecked();
+      expect(within(dialog).getByRole("button", { name: "Continue to Microsoft" })).toBeEnabled();
+      expect(useAjIntentsStore.getState().connectIntegration).toBeNull();
+    });
+
+    it("replaces what an open dialog held with the new product and access", async () => {
+      await renderPage();
+      const dialog = await openConnectDialog();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Gmail" }));
+      expect(within(dialog).getByRole("checkbox", { name: /^Write/ })).toBeChecked();
+
+      act(() => ajIntents.requestConnectIntegration({ type: "google_drive", access: ["read"] }));
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Google Drive" })).toHaveAttribute(
+          "aria-pressed",
+          "true"
+        )
+      );
+      expect(screen.getByRole("button", { name: "Gmail" })).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByRole("checkbox", { name: /^Read/ })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: /^Write/ })).not.toBeChecked();
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    });
+
+    it("opens the dialog once: a later visit to the page opens nothing", async () => {
+      ajIntents.requestConnectIntegration({ type: "gmail", access: ["read", "write"] });
+      list.mockResolvedValue({ integrations: [GMAIL] });
+      const first = render(<IntegrationsPage />);
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      first.unmount();
+
+      render(<IntegrationsPage />);
+      await waitFor(() => expect(screen.getByText("int_gmail_1")).toBeInTheDocument());
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("leaves a dialog a person opens empty afterwards", async () => {
+      ajIntents.requestConnectIntegration({ type: "gmail", access: ["read"] });
+      await renderPage();
+      fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+      const dialog = await openConnectDialog();
+      expect(within(dialog).getAllByRole("button", { pressed: false })).toHaveLength(TYPES.length);
+      expect(within(dialog).queryByRole("button", { pressed: true })).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
+    });
+  });
+
+  describe("open_connect_dialog", () => {
+    it("declares type and access as optional arguments", async () => {
+      await renderPage();
+      const action = getPageData!().actions.open_connect_dialog as {
+        description: string;
+        argsSchema: {
+          properties: Record<string, { type: string[]; description: string }>;
+          required?: string[];
+          additionalProperties: boolean;
+        };
+      };
+      expect(Object.keys(action.argsSchema.properties)).toEqual(["type", "access"]);
+      expect(action.argsSchema.required ?? []).toEqual([]);
+      expect(action.argsSchema.additionalProperties).toBe(false);
+      for (const property of Object.values(action.argsSchema.properties)) {
+        expect(property.type).toContain("null");
+        expect(property.description.length).toBeGreaterThan(20);
+      }
+      expect(action.description).toContain("Connects nothing by itself");
+    });
+
+    it("opens the dialog with the product selected and the access ticked, and says what it waits for", async () => {
+      await renderPage();
+
+      const result = await act(() =>
+        doPageAction!("open_connect_dialog", { type: "google_calendar", access: ["write"] })
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        status: "waiting_for_user",
+        user_action: expect.stringContaining(
+          "Google Calendar selected and Write access ticked. The user clicks \"Continue to Google\""
+        ),
+        then: expect.stringContaining("just_connected_integration_id"),
+        open_dialog: {
+          kind: "connect_integration",
+          type: "google_calendar",
+          label: "Google Calendar",
+          provider: "google",
+          access: ["write"],
+          waiting_for: 'the user to click "Continue to Google" and approve the access at Google',
+        },
+      });
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("button", { name: "Google Calendar" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(within(dialog).getByRole("checkbox", { name: /^Read/ })).not.toBeChecked();
+      expect(within(dialog).getByRole("checkbox", { name: /^Write/ })).toBeChecked();
+      // Nothing was started on the user's behalf.
+      expect(authUrl).not.toHaveBeenCalled();
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it("ticks everything the product offers when access is left out", async () => {
+      listTypes.mockResolvedValue({
+        types: [
+          ...TYPES.slice(0, 5),
+          { type: "outlook", provider: "microsoft", label: "Outlook", resource: "outlook", access_options: ["read"] },
+        ],
+      });
+      await renderPage();
+
+      expect(await act(() => doPageAction!("open_connect_dialog", { type: "gmail", access: null }))).toMatchObject({
+        ok: true,
+        open_dialog: { type: "gmail", access: ["read", "write"] },
+      });
+      expect(await act(() => doPageAction!("open_connect_dialog", { type: "outlook" }))).toMatchObject({
+        ok: true,
+        open_dialog: { type: "outlook", access: ["read"] },
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Outlook" })).toHaveAttribute("aria-pressed", "true")
+      );
+      expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    });
+
+    it("with no arguments still opens the dialog, empty", async () => {
+      await renderPage();
+
+      const result = await act(() => doPageAction!("open_connect_dialog", {}));
+
+      expect(result).toMatchObject({
+        ok: true,
+        status: "waiting_for_user",
+        open_dialog: { kind: "connect_integration", type: null, access: [] },
+      });
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).queryByRole("button", { pressed: true })).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
+      await waitFor(() =>
+        expect(openDialog()).toMatchObject({
+          kind: "connect_integration",
+          type: null,
+          waiting_for: expect.stringContaining("the user to pick a product"),
+        })
+      );
+    });
+
+    it("refuses a product or an access that does not exist, lists the valid ones and opens nothing", async () => {
+      await renderPage();
+
+      const badType = (await doPageAction!("open_connect_dialog", { type: "jira" })) as {
+        ok: boolean;
+        error: string;
+      };
+      expect(badType.ok).toBe(false);
+      expect(badType.error).toContain("no integration type named 'jira'");
+      expect(badType.error).toContain("gmail (Gmail)");
+      expect(badType.error).toContain("outlook (Outlook)");
+
+      const badAccess = (await doPageAction!("open_connect_dialog", {
+        type: "gmail",
+        access: ["admin"],
+      })) as { ok: boolean; error: string };
+      expect(badAccess.ok).toBe(false);
+      expect(badAccess.error).toContain("can only contain: read, write");
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(openDialog()).toBeNull();
+    });
+
+    it("waits for the types to load before it checks a product", async () => {
+      let resolveTypes: (value: { types: ApiIntegrationType[] }) => void = () => {};
+      listTypes.mockReturnValue(
+        new Promise((resolve) => {
+          resolveTypes = resolve;
+        })
+      );
+      list.mockResolvedValue({ integrations: [] });
+      render(<IntegrationsPage />);
+      await waitFor(() => expect(useIntegrationsStore.getState().loaded).toBe(true));
+
+      const pending = act(async () => {
+        const call = doPageAction!("open_connect_dialog", { type: "gmail" });
+        resolveTypes({ types: TYPES });
+        return call;
+      });
+      expect(await pending).toMatchObject({ ok: true, open_dialog: { type: "gmail", label: "Gmail" } });
+    });
+  });
+
+  describe("open_dialog in the page state", () => {
+    it("is null while no dialog is open", async () => {
+      await renderPage();
+      expect(openDialog()).toBeNull();
+    });
+
+    it("follows what the user changes in the connect dialog", async () => {
+      await renderPage();
+      await act(() => doPageAction!("open_connect_dialog", { type: "gmail", access: ["read"] }));
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() =>
+        expect(openDialog()).toEqual({
+          kind: "connect_integration",
+          type: "gmail",
+          label: "Gmail",
+          provider: "google",
+          access: ["read"],
+          waiting_for: 'the user to click "Continue to Google" and approve the access at Google',
+        })
+      );
+
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: /^Write/ }));
+      await waitFor(() => expect(openDialog()).toMatchObject({ access: ["read", "write"] }));
+
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: /^Read/ }));
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: /^Write/ }));
+      await waitFor(() =>
+        expect(openDialog()).toMatchObject({
+          access: [],
+          waiting_for: "the user to tick Read or Write in the dialog",
+        })
+      );
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Outlook" }));
+      await waitFor(() =>
+        expect(openDialog()).toMatchObject({
+          type: "outlook",
+          label: "Outlook",
+          provider: "microsoft",
+        })
+      );
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(openDialog()).toBeNull());
+    });
+
+    it("says when the browser is being handed to the provider, and refuses to reopen the dialog then", async () => {
+      await renderPage();
+      await act(() => doPageAction!("open_connect_dialog", { type: "gmail" }));
+      const dialog = await screen.findByRole("dialog");
+      authUrl.mockResolvedValue({ auth_url: "https://accounts.google.com/x" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google" }));
+      await waitFor(() => expect(assign).toHaveBeenCalled());
+
+      await waitFor(() =>
+        expect(openDialog()).toMatchObject({
+          kind: "connect_integration",
+          waiting_for: "the browser to reach Google, where the user approves the access",
+        })
+      );
+      expect(await doPageAction!("open_connect_dialog", { type: "outlook" })).toMatchObject({
+        ok: false,
+        code: "busy",
+      });
+      expect(await doPageAction!("delete_integration", { integration_id: "int_gmail_1" })).toMatchObject({
+        ok: false,
+        code: "busy",
+      });
+    });
+
+    it("describes the reconnect dialog", async () => {
+      await renderPage();
+      fireEvent.click(within(rowOf("int_outlook_1")).getByRole("button", { name: "Reconnect" }));
+      await screen.findByRole("dialog");
+      await waitFor(() =>
+        expect(openDialog()).toEqual({
+          kind: "reconnect_integration",
+          integration_id: "int_outlook_1",
+          type: "outlook",
+          label: "Outlook",
+          account: "sam@contoso.com",
+          access: ["read", "write"],
+          waiting_for: 'the user to click "Continue to Microsoft" and sign in with the same account',
+        })
+      );
+    });
+
+    it("describes the delete confirmation and clears when the user cancels", async () => {
+      await renderPage();
+      await act(() => doPageAction!("delete_integration", { integration_id: "int_gmail_1" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(openDialog()).toEqual({
+        kind: "delete_integration",
+        integration_id: "int_gmail_1",
+        label: "Gmail",
+        account: "jane@example.com",
+        waiting_for: 'the user to click "Delete" to confirm, or "Cancel" to keep the integration',
+      });
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(openDialog()).toBeNull());
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it("keeps one dialog: asking for a delete closes an open connect dialog", async () => {
+      await renderPage();
+      await act(() => doPageAction!("open_connect_dialog", { type: "gmail" }));
+      await screen.findByRole("dialog");
+      await act(() => doPageAction!("delete_integration", { integration_id: "int_outlook_1" }));
+
+      await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+      expect(screen.getByRole("dialog")).toHaveTextContent("Delete this integration?");
+      expect(openDialog()).toMatchObject({ kind: "delete_integration", integration_id: "int_outlook_1" });
+    });
+  });
+
+  it("tells Aj which products can be connected, how to connect one, and what has just been connected", async () => {
+    search = "connected=int_outlook_1";
+    await renderPage();
+    const { data } = getPageData!();
+
+    expect(data.connectable_types).toEqual([
+      { type: "gmail", label: "Gmail", provider: "google", access_options: ["read", "write"] },
+      { type: "google_calendar", label: "Google Calendar", provider: "google", access_options: ["read", "write"] },
+      { type: "google_sheets", label: "Google Sheets", provider: "google", access_options: ["read", "write"] },
+      { type: "google_docs", label: "Google Docs", provider: "google", access_options: ["read", "write"] },
+      { type: "google_drive", label: "Google Drive", provider: "google", access_options: ["read", "write"] },
+      { type: "outlook", label: "Outlook", provider: "microsoft", access_options: ["read", "write"] },
+    ]);
+    expect(data.just_connected_integration_id).toBe("int_outlook_1");
+    expect(data.open_dialog).toBeNull();
+    expect(data.note).toContain("connect_integration");
+    expect(data.note).toContain("open_connect_dialog");
+    expect(data.note).toContain("open_dialog");
+    // The old note sent Aj away: connecting was "a user action".
+    expect(data.note).not.toContain("so they are user actions");
   });
 });

@@ -4,6 +4,7 @@ import type { DiscoverMcpResponse } from "@/types/api";
 vi.mock("@/lib/api/mcp-connections", () => ({ mcpConnectionsApi: {} }));
 
 import { popMcpPkce, startMcpOAuth } from "../connect";
+import { AJ_RESUME_STORAGE_KEY, setAjResumeSource } from "@/lib/aj/resume";
 
 const DISCOVERY: DiscoverMcpResponse = {
   requires_auth: true,
@@ -63,6 +64,43 @@ describe("startMcpOAuth", () => {
     expect(url.searchParams.get("state")).toBe(stashed?.state);
     // Our own bookkeeping never goes to the provider.
     expect(wentTo).not.toContain("m_tracker");
+  });
+
+  it("remembers the conversation with Aj before the browser leaves for the server", async () => {
+    const withdraw = setAjResumeSource(() => ({ contextId: "ctx_1", open: true, userId: "u1" }));
+    // What was stored at the moment the browser was sent away.
+    let storedOnLeaving: string | null = null;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        set href(_url: string) {
+          storedOnLeaving = sessionStorage.getItem(AJ_RESUME_STORAGE_KEY);
+        },
+      },
+    });
+    try {
+      await startMcpOAuth({ name: "Tracker", mcpUrl: "https://mcp.tracker.example/mcp", discovery: DISCOVERY });
+      expect(JSON.parse(storedOnLeaving!)).toMatchObject({ contextId: "ctx_1", open: true, userId: "u1" });
+    } finally {
+      withdraw();
+    }
+  });
+
+  it("remembers nothing when the sign-in cannot start", async () => {
+    const withdraw = setAjResumeSource(() => ({ contextId: "ctx_1", open: true, userId: "u1" }));
+    try {
+      await expect(
+        startMcpOAuth({
+          name: "Tracker",
+          mcpUrl: "https://mcp.tracker.example/mcp",
+          discovery: { ...DISCOVERY, client_id: null },
+        })
+      ).rejects.toThrow(/client_id/);
+      expect(sessionStorage.getItem(AJ_RESUME_STORAGE_KEY)).toBeNull();
+      expect(wentTo).toBeNull();
+    } finally {
+      withdraw();
+    }
   });
 
   it("the stash is read once", async () => {

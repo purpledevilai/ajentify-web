@@ -73,6 +73,7 @@ import {
 } from "@/lib/stores/integrations-store";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { ajIntents, useAjIntentsStore } from "@/lib/aj/intents";
+import { AJ_RESUME_STORAGE_KEY, setAjResumeSource } from "@/lib/aj/resume";
 
 const TYPES: ApiIntegrationType[] = [
   { type: "gmail", provider: "google", label: "Gmail", resource: "gmail", access_options: ["read", "write"] },
@@ -284,6 +285,35 @@ describe("/app/integrations page", () => {
       access: ["read", "write"],
       org_id: "o1",
     });
+  });
+
+  it("connect: the conversation with Aj is remembered before the browser leaves, and not when it does not leave", async () => {
+    sessionStorage.clear();
+    const withdraw = setAjResumeSource(() => ({ contextId: "ctx_1", open: true, userId: "u1" }));
+    // What was stored at the moment the browser was sent away.
+    let storedOnLeaving: string | null = "never left";
+    assign.mockImplementation(() => {
+      storedOnLeaving = sessionStorage.getItem(AJ_RESUME_STORAGE_KEY);
+    });
+    try {
+      await renderPage();
+      const dialog = await openConnectDialog();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Gmail" }));
+
+      // The API refuses: the browser stays, nothing is remembered.
+      authUrl.mockRejectedValueOnce({ status: 400, body: { error: "Unknown integration type" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google" }));
+      await within(dialog).findByText("Unknown integration type");
+      expect(sessionStorage.getItem(AJ_RESUME_STORAGE_KEY)).toBeNull();
+
+      authUrl.mockResolvedValue({ auth_url: "https://accounts.google.com/x" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google" }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/x"));
+      expect(JSON.parse(storedOnLeaving!)).toMatchObject({ contextId: "ctx_1", open: true, userId: "u1" });
+    } finally {
+      withdraw();
+      sessionStorage.clear();
+    }
   });
 
   it("connect: at least one access option is required", async () => {

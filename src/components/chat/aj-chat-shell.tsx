@@ -52,6 +52,7 @@ import {
 import type { AjToolDeps } from "@/lib/aj/tool-result";
 import { AJ_FLOAT_CLASS, useAjFloatPresence } from "@/lib/aj/float-presence";
 import { AJ_FLOAT_LEAVING_CLASS } from "@/lib/aj/panel-inset";
+import { AjConversationKeeper } from "@/components/chat/aj-conversation-keeper";
 import { createFilesystemToolHandlers, type FilesystemTools } from "@/lib/aj/filesystem-tools";
 import { createMcpToolHandlers, type McpTools } from "@/lib/aj/mcp-tools";
 import { createIntegrationToolHandlers, type IntegrationTools } from "@/lib/aj/integration-tools";
@@ -1124,6 +1125,7 @@ export function AjChatProvider({ children }: { children: React.ReactNode }) {
         onError: (err) => console.error("[ajentify]", err),
       }}
     >
+      <AjConversationKeeper />
       {children}
     </AjentifyProvider>
   );

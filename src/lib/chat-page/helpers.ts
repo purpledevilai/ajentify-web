@@ -41,6 +41,35 @@ export function consumeAddMessageParam(
   return { text, strippedUrl };
 }
 
+export const CALL_PARAM = "call";
+
+export interface CallParam {
+  /** True for `?call=1`: start a voice call once the conversation has loaded. */
+  call: boolean;
+  /** `pathname` + the remaining query with `call` removed. */
+  strippedUrl: string;
+}
+
+/**
+ * Read the `?call=1` deep-link param (the context page's "Voice call" link).
+ * Only the value `1` asks for a call; the parameter is removed from
+ * `strippedUrl` whatever its value.
+ */
+export function consumeCallParam(pathname: string, search: string): CallParam {
+  const params = new URLSearchParams(
+    search.startsWith("?") ? search.slice(1) : search
+  );
+  const call = params.get(CALL_PARAM) === "1";
+  params.delete(CALL_PARAM);
+  const rest = params.toString();
+  return { call, strippedUrl: rest ? `${pathname}?${rest}` : pathname };
+}
+
+/** `/app/chat/<context_id>?call=1`: opens the conversation and starts a voice call on it. */
+export function chatCallHref(contextId: string): string {
+  return `/app/chat/${contextId}?${CALL_PARAM}=1`;
+}
+
 // ---------------------------------------------------------------------------
 // History grouping
 // ---------------------------------------------------------------------------

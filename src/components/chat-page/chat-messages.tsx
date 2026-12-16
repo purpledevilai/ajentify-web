@@ -24,6 +24,11 @@ export interface ChatMessagesProps {
   isWaitingForResponse: boolean;
   isStreaming: boolean;
   subagentRuns: Record<string, SubagentRun>;
+  /**
+   * Shown in place of the transcript while there is nothing in it, e.g. a
+   * voice call that has just started on a new conversation.
+   */
+  emptyHint?: string;
   className?: string;
 }
 
@@ -62,6 +67,7 @@ export function ChatMessages({
   isWaitingForResponse,
   isStreaming,
   subagentRuns,
+  emptyHint,
   className,
 }: ChatMessagesProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -92,6 +98,8 @@ export function ChatMessages({
 
   const rows = useMemo(() => buildRows(messages), [messages]);
   const showJump = !atBottom && (isStreaming || rows.length > 0);
+  const showEmptyHint =
+    !!emptyHint && rows.length === 0 && !pendingResponse?.text && !isWaitingForResponse;
 
   return (
     <div className={cn("relative min-h-0 flex-1", className)}>
@@ -101,6 +109,11 @@ export function ChatMessages({
         className="h-full overflow-y-auto overscroll-contain px-4 md:px-6"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-8">
+          {showEmptyHint && (
+            <p className="text-muted-foreground py-8 text-center text-sm" aria-live="polite">
+              {emptyHint}
+            </p>
+          )}
           {rows.map((row) =>
             row.kind === "text" ? (
               <TextRow key={row.key} message={row.message} />

@@ -270,8 +270,9 @@ describe("AgentChatSessionDialog — startInCall (the builder's Voice call)", ()
 });
 
 // `next dev` runs React StrictMode, which unmounts and remounts every effect
-// once after the first mount. SDK 0.11.0 leaves the new chat `disconnected`
-// then, and will not start a call on it; `useNewChatRepair` puts that right.
+// once after the first mount. The SDK's provider disconnects on that, so the
+// new chat has the status `disconnected` there; the SDK starts a call on it
+// all the same. Nothing in the dialog is there for this.
 describe("AgentChatSessionDialog — under React StrictMode (next dev)", () => {
   it("opened from Chat: the call button works", async () => {
     render(
@@ -303,6 +304,22 @@ describe("AgentChatSessionDialog — under React StrictMode (next dev)", () => {
     expect(browser.voiceSockets()).toHaveLength(1);
     expect(browser.chatSockets()).toHaveLength(0);
     expect(browser.callIsLive()).toBe(true);
+  });
+
+  it("startInCall for an agent that speaks first: one call, and no text chat before it", async () => {
+    render(
+      <StrictMode>
+        <Dialog startInCall agentSpeaksFirst />
+      </StrictMode>
+    );
+
+    await onCall();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(browser.chatSockets()).toHaveLength(0);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(browser.voiceSockets()).toHaveLength(1);
   });
 
   it("startInCall: closing the dialog still ends the call", async () => {

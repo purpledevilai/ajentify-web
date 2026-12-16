@@ -41,8 +41,13 @@ const { router, nav, toast, sdk, agents, org, auth, contextsGet } = vi.hoisted((
     deleteContext: vi.fn(async () => {}),
     load: vi.fn(async () => [] as unknown[]),
     ensureLoaded: vi.fn(async () => [] as unknown[]),
-    // `useVoiceCall()`. Tests set `callStatus` / `callAvailable` / `muted`.
+    // `useVoiceCall()`. Tests set `callStatus` / `callAvailable` / `muted`,
+    // and `callEnabled` / `callSupported` for a page or browser without calls.
+    // A draft whose status is not `draft` (see the StrictMode test).
+    isDraft: false,
     callStatus: "idle" as CallStatus,
+    callEnabled: true,
+    callSupported: true,
     callAvailable: true,
     muted: false,
     startCall: vi.fn(async () => {}),
@@ -83,7 +88,9 @@ vi.mock("@ajentify/chat", () => ({
     return children;
   },
   useVoiceCall: () => ({
-    available: sdk.callAvailable,
+    enabled: sdk.callEnabled,
+    supported: sdk.callSupported,
+    available: sdk.callEnabled && sdk.callSupported && sdk.callAvailable,
     status: sdk.callStatus,
     isMuted: sdk.muted,
     error: null,
@@ -96,11 +103,11 @@ vi.mock("@ajentify/chat", () => ({
     pendingResponse: null,
     status: sdk.status,
     agent: sdk.agent,
-    hasContext: !!sdk.liveContextId || sdk.status === "draft",
+    hasContext: !!sdk.liveContextId || sdk.status === "draft" || sdk.isDraft,
     error: null,
-    isDraft: sdk.status === "draft",
+    isDraft: sdk.status === "draft" || sdk.isDraft,
     // Mirrors the real SDK (`creating || isDraft`) — a draft counts as "preparing".
-    isPreparingNewChat: sdk.status === "draft",
+    isPreparingNewChat: sdk.status === "draft" || sdk.isDraft,
     isWaitingForResponse: false,
     subagentRuns: {},
     usage: sdk.usage,
@@ -182,7 +189,10 @@ beforeEach(() => {
   sdk.agent = null;
   sdk.history = [];
   sdk.usage = null;
+  sdk.isDraft = false;
   sdk.callStatus = "idle";
+  sdk.callEnabled = true;
+  sdk.callSupported = true;
   sdk.callAvailable = true;
   sdk.muted = false;
   sdk.providerConfig = null;
@@ -548,6 +558,28 @@ describe("ChatPage — voice: provider config", () => {
     render(<ChatPage />);
     expect(sdk.providerConfig).toMatchObject({ voice: { enabled: true } });
     expect(sdk.providerConfig!.voice).not.toHaveProperty("url");
+  });
+});
+
+describe("ChatPage — a new chat whose status says disconnected (React StrictMode)", () => {
+  it("still shows as a new chat, and can be typed in and called from", () => {
+    // What the SDK reports under `next dev`: a draft, but `disconnected`.
+    sdk.status = "disconnected";
+    sdk.isDraft = true;
+    render(<ChatPage />);
+
+    expect(screen.getByRole("img", { name: "New chat" })).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Disconnected" })).toBeNull();
+    expect(screen.getByText("What can I help with?")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message" })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Start voice call" })).toBeEnabled();
+  });
+
+  it("a conversation that lost its socket still says Disconnected", async () => {
+    const { rerender } = await renderConnected("ctx1");
+    sdk.status = "disconnected";
+    rerender(<ChatPage contextId="ctx1" />);
+    expect(screen.getByRole("img", { name: "Disconnected" })).toBeInTheDocument();
   });
 });
 
@@ -958,11 +990,68 @@ describe("ChatPage — ?call=1 deep link", () => {
     expect(sdk.startCall).not.toHaveBeenCalled();
   });
 
-  it("says so and strips the param when this browser cannot make a call", async () => {
-    sdk.callAvailable = false; // loaded and idle, yet no call can start
-    await renderConnected("ctx1", "call=1");
+  it("in a browser that cannot make calls: opens the conversation in text, says so once and strips the param", async () => {
+    sdk.callSupported = false;
+    sdk.messages = [{ kind: "text", localId: "m1", sender: "ai", content: "Earlier answer" }];
+    const { rerender } = await renderConnected("ctx1", "call=1");
+
     expect(sdk.startCall).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith("Voice calls are not available in this browser.");
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      "This browser can't make voice calls. The conversation is open in text."
+    );
+    expect(router.replace).toHaveBeenCalledWith("/app/chat/ctx1");
+    // The conversation is there, in text, with the call button disabled.
+    expect(screen.getByText("Earlier answer")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message" })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Start voice call" })).toBeDisabled();
+
+    rerender(<ChatPage contextId="ctx1" />);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("only says so once the conversation has loaded, not while it is still opening", async () => {
+    sdk.callSupported = false;
+    nav.search = "call=1";
+    const { rerender } = await renderExisting("ctx1");
+    expect(sdk.switchTo).toHaveBeenCalledWith("ctx1");
+    expect(toast.error).not.toHaveBeenCalled();
+
+    sdk.liveContextId = "ctx1";
+    sdk.status = "connected";
+    await act(async () => {
+      rerender(<ChatPage contextId="ctx1" />);
+    });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("with voice turned off on the page: no call controls, and the link opens the conversation in text", async () => {
+    sdk.callEnabled = false;
+    await renderConnected("ctx1", "call=1");
+
+    expect(sdk.startCall).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "Voice calls are turned off here. The conversation is open in text."
+    );
+    expect(router.replace).toHaveBeenCalledWith("/app/chat/ctx1");
+    expect(screen.queryByRole("button", { name: "Start voice call" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument();
+  });
+
+  it("waits, without a message, while a call is possible but not right now", async () => {
+    // Supported and enabled, the conversation loaded and idle, but the SDK
+    // says not now: nothing is concluded from that any more.
+    sdk.callAvailable = false;
+    const { rerender } = await renderConnected("ctx1", "call=1");
+    expect(sdk.startCall).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
+
+    sdk.callAvailable = true;
+    await act(async () => {
+      rerender(<ChatPage contextId="ctx1" />);
+    });
+    expect(sdk.startCall).toHaveBeenCalledTimes(1);
     expect(router.replace).toHaveBeenCalledWith("/app/chat/ctx1");
   });
 

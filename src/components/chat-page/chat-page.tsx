@@ -35,7 +35,6 @@ import { useAgentsStore } from "@/lib/stores/agents-store";
 import { ContextUsage } from "@/components/primitives/context-usage";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { chatWebsocketUrl } from "@/lib/session/start-agent-session";
-import { useNewChatRepair } from "@/lib/session/use-new-chat-repair";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
 import {
   consumeAddMessageParam,
@@ -333,9 +332,14 @@ function ChatPageInner({
   // `in_call`: the chat's own socket is closed, the transcripts land in
   // `chat.messages`, and `chat.send` goes to the agent on the call.
   const voice = useVoiceCall();
-  const { status: callStatus, available: callAvailable, start: startCall, end: endCall } = voice;
-  // Development only (React StrictMode): keeps a new chat able to take a call.
-  useNewChatRepair();
+  const {
+    enabled: callEnabled,
+    supported: callSupported,
+    status: callStatus,
+    available: callAvailable,
+    start: startCall,
+    end: endCall,
+  } = voice;
   const {
     history,
     loading: historyLoading,
@@ -524,27 +528,32 @@ function ChatPageInner({
     // Exactly once per context: survives re-renders and StrictMode, and a
     // call that was hung up or failed is not started again.
     if (callStartedRef.current === routeContextId) return;
-    if (callAvailable) {
+    // No call can be made here: this browser has no WebRTC or no microphone
+    // API (the latter needs https or localhost), or calls are turned off.
+    // The conversation is open in text by now; say why there is no call.
+    if (!callEnabled || !callSupported) {
       callStartedRef.current = routeContextId;
-      void startCall();
+      toast.error(
+        callEnabled
+          ? "This browser can't make voice calls. The conversation is open in text."
+          : "Voice calls are turned off here. The conversation is open in text."
+      );
       router.replace(callParam.strippedUrl);
       return;
     }
-    // Loaded and idle, and still no call can start: this browser cannot make
-    // one (no WebRTC or no microphone API). Say so instead of waiting forever.
-    if (chatStatus === "connected" && callStatus === "idle") {
-      callStartedRef.current = routeContextId;
-      toast.error("Voice calls are not available in this browser.");
-      router.replace(callParam.strippedUrl);
-    }
+    // Not right now (the agent is answering): wait for the conversation to be idle.
+    if (!callAvailable) return;
+    callStartedRef.current = routeContextId;
+    void startCall();
+    router.replace(callParam.strippedUrl);
   }, [
     callParam,
     addMessage,
     routeContextId,
     liveContextId,
     switchingId,
-    chatStatus,
-    callStatus,
+    callEnabled,
+    callSupported,
     callAvailable,
     startCall,
     router,
@@ -658,7 +667,8 @@ function ChatPageInner({
     opening ||
     !!failure;
 
-  const composerVoice = CHAT_PAGE_VOICE_ENABLED ? voice : undefined;
+  // No call controls at all when voice is not turned on in the provider.
+  const composerVoice = callEnabled ? voice : undefined;
 
   const rail = (
     <HistoryRail
@@ -682,7 +692,14 @@ function ChatPageInner({
           <div className="flex min-w-0 items-center gap-2">
             <StatusDot
               status={
-                chat.status === "in_call" && callStatus !== "active" ? "connecting" : chat.status
+                chat.status === "in_call" && callStatus !== "active"
+                  ? "connecting"
+                  : // A new chat has no socket to be disconnected from. Its status
+                    // can still say so: under React StrictMode (`next dev`) the
+                    // provider's first mount is undone once, which disconnects it.
+                    chat.isDraft && chat.status === "disconnected"
+                    ? "draft"
+                    : chat.status
               }
             />
             <h1 className="truncate text-sm font-medium">{headerAgentName}</h1>

@@ -6,6 +6,7 @@ import { ChatComposer, type ChatComposerVoice } from "../chat-composer";
 /** What `useVoiceCall()` hands the composer, in a given state. */
 function voice(over: Partial<ChatComposerVoice> = {}): ChatComposerVoice {
   return {
+    supported: true,
     available: true,
     status: "idle",
     isMuted: false,
@@ -50,6 +51,12 @@ describe("ChatComposer — voice idle", () => {
     expect(callButton()).toBeDisabled();
     fireEvent.click(callButton()!);
     expect(v.start).not.toHaveBeenCalled();
+  });
+
+  it("says why on the disabled button when this browser cannot make a call", () => {
+    render(<ChatComposer onSend={vi.fn()} voice={voice({ supported: false, available: false })} />);
+    expect(callButton()).toBeDisabled();
+    expect(callButton()).toHaveAttribute("title", "This browser can't make voice calls");
   });
 
   it("disables the call button while the composer is blocked (no agent picked, still opening)", () => {

@@ -12,7 +12,6 @@ import { contextsApi } from "@/lib/api/contexts";
 import { apiKeysApi } from "@/lib/api/api-keys";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { chatWebsocketUrl } from "@/lib/session/start-agent-session";
-import { useNewChatRepair } from "@/lib/session/use-new-chat-repair";
 import {
   ClientToolResponseDialog,
   useManualToolResponder,
@@ -33,12 +32,6 @@ export interface AgentChatSessionDialogProps {
    * and hanging up leaves a text chat on the same conversation.
    */
   startInCall?: boolean;
-}
-
-/** Development only (React StrictMode): keeps the new chat able to take a call. */
-function NewChatRepair() {
-  useNewChatRepair();
-  return null;
 }
 
 /**
@@ -123,20 +116,16 @@ export function AgentChatSessionDialog({
     () => ({
       onAjentifyProxyRequest,
       websocketUrl: chatWebsocketUrl(),
-      // Opening into a call: the chat stays a new chat that nothing was sent
-      // in, and the call creates the conversation (as the voice dialog this
-      // replaces did). With this flag on, the SDK would first connect the
-      // text chat for the agent's written greeting, and the call could only
-      // start after it. Whether the agent greets on the call is the voice
-      // session's business, from the agent's own setting.
-      agentSpeaksFirst: startInCall ? false : agentSpeaksFirst,
+      // Also when the dialog opens into a call: the SDK then starts the call
+      // from a new chat, without connecting text for a written greeting first.
+      agentSpeaksFirst,
       clientSideTools,
       themeBridge: "shadcn" as const,
       // The call button in the message bar; its socket is derived from `websocketUrl`.
       voice: { enabled: true },
       onError: (err: unknown) => console.error("[agent-chat]", err),
     }),
-    [onAjentifyProxyRequest, agentSpeaksFirst, startInCall, clientSideTools]
+    [onAjentifyProxyRequest, agentSpeaksFirst, clientSideTools]
   );
 
   return (
@@ -146,7 +135,6 @@ export function AgentChatSessionDialog({
         className="h-[80vh] max-w-3xl overflow-hidden p-0 sm:max-w-3xl"
       >
         <AjentifyProvider config={config}>
-          <NewChatRepair />
           <ChatView
             title={agentName}
             onClose={() => onOpenChange(false)}

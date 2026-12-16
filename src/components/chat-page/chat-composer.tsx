@@ -12,7 +12,7 @@ const MAX_HEIGHT_PX = 220;
 /** What the composer needs of `useVoiceCall()` (`@ajentify/chat`). */
 export type ChatComposerVoice = Pick<
   UseVoiceCallResult,
-  "available" | "status" | "isMuted" | "start" | "end" | "toggleMute"
+  "supported" | "available" | "status" | "isMuted" | "start" | "end" | "toggleMute"
 >;
 
 export interface ChatComposerProps {
@@ -164,7 +164,11 @@ export function ChatComposer({
               size="icon"
               className="rounded-full"
               aria-label="Start voice call"
-              title="Start voice call"
+              title={
+                voice.supported
+                  ? "Start voice call"
+                  : "This browser can't make voice calls"
+              }
               onClick={() => void voice.start()}
               disabled={!voice.available || disabled}
             >

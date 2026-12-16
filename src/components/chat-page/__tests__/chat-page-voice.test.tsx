@@ -422,6 +422,33 @@ describe("/app/chat with the real SDK — ?call=1", () => {
     expect(browser.voiceSockets()).toHaveLength(1);
   });
 
+  it("in a browser without WebRTC: opens the conversation in text and says why there is no call", async () => {
+    vi.stubGlobal("RTCPeerConnection", undefined);
+    await openConversation("ctx1", "call=1");
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "This browser can't make voice calls. The conversation is open in text."
+      )
+    );
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(router.replace).toHaveBeenCalledWith("/app/chat/ctx1");
+    expect(browser.voiceSockets()).toHaveLength(0);
+    // In text, on the conversation the link named.
+    expect(textConnections()).toEqual(["ctx1"]);
+    expect(screen.getByRole("img", { name: "Connected" })).toBeInTheDocument();
+    const call = screen.getByRole("button", { name: "Start voice call" });
+    expect(call).toBeDisabled();
+    expect(call).toHaveAttribute("title", "This browser can't make voice calls");
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() =>
+      expect(browser.chatSockets()[0].sent).toContainEqual(
+        expect.objectContaining({ method: "add_message", params: { message: "hello" } })
+      )
+    );
+  });
+
   it("starts nothing on a conversation the access gate refuses", async () => {
     contextsGet.mockImplementation(async () => {
       throw new ApiError(404, { error: "not found" });
@@ -437,8 +464,9 @@ describe("/app/chat with the real SDK — ?call=1", () => {
 });
 
 // `next dev` runs React StrictMode, which unmounts and remounts every effect
-// once after the first mount. SDK 0.11.0 leaves a new chat `disconnected`
-// then, and will not start a call on it; `useNewChatRepair` puts that right.
+// once after the first mount. The SDK's provider disconnects on that, so a new
+// chat started in the same mount has the status `disconnected` there. The SDK
+// starts a call on any new chat; the page shows such a chat as a new chat.
 describe("/app/chat with the real SDK — under React StrictMode (next dev)", () => {
   it("a new chat is a new chat, and can take a call", async () => {
     render(

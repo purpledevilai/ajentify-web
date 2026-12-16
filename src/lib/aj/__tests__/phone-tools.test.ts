@@ -288,19 +288,28 @@ describe("register_phone_number", () => {
     expect(navigateTo).not.toHaveBeenCalled();
   });
 
-  it("refuses an agent that is not on a realtime model and says what to do", async () => {
+  it.each([
+    ["on a text model, with no voice model of its own", "agent_text", "Texty"],
+    ["with no model at all", "agent_default", "Default"],
+    ["with a voice row in model_id (saved before voice_model_id existed)", "agent_rt", "Reception"],
+  ])("takes an agent %s: any agent can answer calls", async (_label, agent_id, agent_name) => {
+    const result = await register({ phone_number: "+61481613228", agent_id });
+
+    expect(result).toMatchObject({ ok: true, status: "waiting_for_user", agent_id, agent_name });
+    expect(JSON.stringify(result)).not.toMatch(/realtime/i);
+    expect(pendingIntent()).toMatchObject({ phone_number: "+61481613228", agent_id });
+    expect(navigateTo).toHaveBeenCalledWith("/app/phone-numbers");
+  });
+
+  it("does not load the models list to check the agent", async () => {
+    // The agents are in the store already; the models are not.
+    useAgentsStore.setState({ data: AGENTS, loaded: true });
+    expect(useModelsStore.getState().loaded).toBe(false);
+
     const result = await register({ phone_number: "+61481613228", agent_id: "agent_text" });
-    expect(result).toMatchObject({ ok: false, code: "agent_not_realtime" });
-    if (result.ok) throw new Error("expected a failure");
-    expect(result.error).toContain("agent 'Texty' (agent_text) is on gpt-4o, which is not a realtime model");
-    expect(result.error).toContain("/app/agents/agent_text");
-    expect(result.error).toContain("set_phone_number_agent");
 
-    const noModel = await register({ phone_number: "+61481613228", agent_id: "agent_default" });
-    expect(noModel).toMatchObject({ ok: false, code: "agent_not_realtime" });
-
-    expect(pendingIntent()).toBeNull();
-    expect(navigateTo).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, agent_id: "agent_text" });
+    expect(listModels).not.toHaveBeenCalled();
   });
 
   it("refuses an Account SID of the wrong shape without repeating it", async () => {
@@ -388,7 +397,7 @@ describe("register_phone_number", () => {
     expect(result).toEqual({
       ok: false,
       code: "no_access",
-      error: "could not load the organization's agents and models: not a member",
+      error: "could not load the organization's agents: not a member",
     });
     expect(pendingIntent()).toBeNull();
     expect(navigateTo).not.toHaveBeenCalled();
@@ -432,9 +441,15 @@ describe("resolveRegisterPhoneNumber without a required number (the page's own a
       ok: false,
       code: "invalid_arguments",
     });
-    expect(await resolveRegisterPhoneNumber({ agent_id: "agent_text" }, opts)).toMatchObject({
+    expect(await resolveRegisterPhoneNumber({ agent_id: "agent_gone" }, opts)).toMatchObject({
       ok: false,
-      code: "agent_not_realtime",
+      code: "not_found",
+    });
+    // An agent on a text model is as good as any other.
+    expect(await resolveRegisterPhoneNumber({ agent_id: "agent_text" }, opts)).toMatchObject({
+      ok: true,
+      phone_number: null,
+      agent: { agent_id: "agent_text" },
     });
     expect(await resolveRegisterPhoneNumber({ twilio_auth_token: "tok" }, opts)).toMatchObject({
       ok: false,
@@ -525,7 +540,22 @@ describe("set_phone_number_agent", () => {
     expect(updatePhoneNumber).not.toHaveBeenCalled();
   });
 
-  it("returns the API's refusal of an agent that is not on a realtime model, with its message", async () => {
+  it("routes a number to an agent on a text model, with no check of its models", async () => {
+    updatePhoneNumber.mockResolvedValue(phoneNumber({ agent_id: "agent_text", updated_at: 9 }));
+
+    const result = await setAgent({ phone_number_id: "pn_1", agent_id: "agent_text" });
+
+    expect(updatePhoneNumber).toHaveBeenCalledWith("pn_1", { agent_id: "agent_text" });
+    expect(result).toMatchObject({
+      ok: true,
+      phone_number: { phone_number_id: "pn_1", agent_id: "agent_text", agent_name: "Texty" },
+    });
+    expect(usePhoneNumbersStore.getState().data[0].agent_id).toBe("agent_text");
+  });
+
+  it("has no advice of its own for agent_not_realtime, a code the API no longer sends", async () => {
+    // From an API that predates voice_model_id the refusal still arrives; it
+    // is passed on like any other, without telling Aj to change the model.
     updatePhoneNumber.mockRejectedValue(
       new ApiError(400, {
         error:
@@ -536,14 +566,12 @@ describe("set_phone_number_agent", () => {
 
     const result = await setAgent({ phone_number_id: "pn_1", agent_id: "agent_text" });
 
-    expect(updatePhoneNumber).toHaveBeenCalledWith("pn_1", { agent_id: "agent_text" });
-    expect(result).toMatchObject({ ok: false, code: "agent_not_realtime" });
-    if (result.ok) throw new Error("expected a failure");
-    expect(result.error).toContain(
-      "Agent agent_text is not on a realtime model; phone numbers can only be connected to realtime agents"
-    );
-    expect(result.error).toContain("the number is unchanged");
-    expect(result.error).toContain("/app/agents/agent_text");
+    expect(result).toEqual({
+      ok: false,
+      code: "rejected",
+      error:
+        "could not route +61400000000 to agent 'agent_text'; the number is unchanged: Agent agent_text is not on a realtime model; phone numbers can only be connected to realtime agents",
+    });
     expect(usePhoneNumbersStore.getState().data[0].agent_id).toBeNull();
   });
 

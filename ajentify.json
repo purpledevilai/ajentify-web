@@ -9,7 +9,7 @@
     },
     "list_agents": {
       "name": "list_agents",
-      "description": "List every agent in the user's current organization, in full: agent_id, agent_name, agent_description, prompt, model_id, tools (tool ids), mcp_connections (connection ids), is_public, agent_speaks_first, prompt-argument settings, voice settings, and stage_id / logical_name when the agent was deployed from a manifest. Prompts make this result large; when you only need the agent the user is looking at, read the page instead.",
+      "description": "List every agent in the user's current organization, in full: agent_id, agent_name, agent_description, prompt, model_id (the messaging model), voice_model_id (the voice model; empty means the platform default), tools (tool ids), mcp_connections (connection ids), is_public, agent_speaks_first, prompt-argument settings, voice settings, and stage_id / logical_name when the agent was deployed from a manifest. Prompts make this result large; when you only need the agent the user is looking at, read the page instead.",
       "is_client_side_tool": true
     },
     "list_tools": {
@@ -64,7 +64,7 @@
     },
     "list_phone_numbers": {
       "name": "list_phone_numbers",
-      "description": "List the phone numbers registered in the user's current organization. A number routes incoming calls to one agent, which must be on a realtime model. Each entry has phone_number_id, phone_number (E.164), friendly_name, provider, ownership, and agent_id / agent_name of the agent that answers (both null when no agent is attached, in which case callers hear a short message and the call ends). Twilio credentials and account identifiers are never included.",
+      "description": "List the phone numbers registered in the user's current organization. A number routes incoming calls to one agent; any agent can answer, on its voice model. Each entry has phone_number_id, phone_number (E.164), friendly_name, provider, ownership, and agent_id / agent_name of the agent that answers (both null when no agent is attached, in which case callers hear a short message and the call ends). Twilio credentials and account identifiers are never included.",
       "is_client_side_tool": true
     },
     "list_schedules": {
@@ -165,7 +165,7 @@
     },
     "list_models": {
       "name": "list_models",
-      "description": "List the models an agent or SRE can run on. `model` is the value to use as a model_id. Each entry also has model_provider, context_window_size, token prices in USD per million tokens, and is_realtime. Only a realtime model can take voice calls, so an agent needs one before a phone number can be attached to it.",
+      "description": "List the models an agent or SRE can run on. Each entry has `model` (the id), `kind`, model_provider, context_window_size and token prices in USD per million tokens. `kind` says what a model is for: a \"messaging\" model answers text and is the value of an agent's model_id or an SRE's model_id; a \"voice\" model (is_realtime true) runs voice calls and is the value of an agent's voice_model_id only. Every agent has both: it can chat and take voice calls, and an agent that names no voice model uses the platform's default one.",
       "is_client_side_tool": true
     },
     "create_filesystem": {
@@ -417,7 +417,7 @@
     },
     "register_phone_number": {
       "name": "register_phone_number",
-      "description": "Start registering a Twilio phone number the user already owns, in the user's current organization. Checks that the number is E.164 and not registered yet and, when agent_id is given, that the agent exists and is on a realtime model; then goes to /app/phone-numbers and opens the connect dialog there with the number, friendly name, agent and Account SID already filled in. It registers nothing by itself and waits for the user: they type their Twilio Auth Token into the dialog and click Connect. The auth token is a secret: this tool has no argument for it, and you must never ask the user for it in the chat, never repeat it and never pass it to any tool. Returns {ok: true, status: \"waiting_for_user\", user_action, then, phone_number, friendly_name, agent_id, agent_name, has_twilio_account_sid, voice_webhook: {url, method}, page}; tell the user what user_action says. After Connect the page shows the setup instructions: the user sets the number's voice webhook in the Twilio Console to voice_webhook.url with method POST. list_phone_numbers shows the number once it is registered. A value that is not valid, a number that is already registered or an agent that is not on a realtime model returns {ok: false, error} saying what to do instead, and nothing is opened.",
+      "description": "Start registering a Twilio phone number the user already owns, in the user's current organization. Checks that the number is E.164 and not registered yet and, when agent_id is given, that the agent exists; then goes to /app/phone-numbers and opens the connect dialog there with the number, friendly name, agent and Account SID already filled in. It registers nothing by itself and waits for the user: they type their Twilio Auth Token into the dialog and click Connect. The auth token is a secret: this tool has no argument for it, and you must never ask the user for it in the chat, never repeat it and never pass it to any tool. Returns {ok: true, status: \"waiting_for_user\", user_action, then, phone_number, friendly_name, agent_id, agent_name, has_twilio_account_sid, voice_webhook: {url, method}, page}; tell the user what user_action says. After Connect the page shows the setup instructions: the user sets the number's voice webhook in the Twilio Console to voice_webhook.url with method POST. list_phone_numbers shows the number once it is registered. A value that is not valid, a number that is already registered or an agent that does not exist returns {ok: false, error} saying what to do instead, and nothing is opened.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -431,7 +431,7 @@
           },
           "agent_id": {
             "type": ["string", "null"],
-            "description": "The agent that should answer calls to the number. It must be on a realtime model. Null registers the number without an agent; set_phone_number_agent attaches one later."
+            "description": "The agent that should answer calls to the number. Any agent can: the call runs on its voice model. Null registers the number without an agent; set_phone_number_agent attaches one later."
           },
           "twilio_account_sid": {
             "type": ["string", "null"],
@@ -445,7 +445,7 @@
     },
     "set_phone_number_agent": {
       "name": "set_phone_number_agent",
-      "description": "Choose which agent answers a registered phone number, or detach the number from its agent, in the user's current organization. Takes effect immediately: the next call to the number is answered by the new agent, and a detached number plays a short message and ends the call. Returns {ok: true, phone_number: {phone_number_id, phone_number, friendly_name, provider, ownership, agent_id, agent_name, created_at, updated_at}} with the number as it is now. The agent must be on a realtime model in its saved version; when it is not, or the number or agent does not exist, the result is {ok: false, error} with the reason and the number is unchanged.",
+      "description": "Choose which agent answers a registered phone number, or detach the number from its agent, in the user's current organization. Takes effect immediately: the next call to the number is answered by the new agent, and a detached number plays a short message and ends the call. Returns {ok: true, phone_number: {phone_number_id, phone_number, friendly_name, provider, ownership, agent_id, agent_name, created_at, updated_at}} with the number as it is now. Any agent can answer: the call runs on the voice model of its saved version, or on the platform's default voice model when it names none. When the number or agent does not exist, the result is {ok: false, error} with the reason and the number is unchanged.",
       "input_schema": {
         "type": "object",
         "properties": {

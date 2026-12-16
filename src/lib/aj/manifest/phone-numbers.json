@@ -2,7 +2,7 @@
   "tools": {
     "register_phone_number": {
       "name": "register_phone_number",
-      "description": "Start registering a Twilio phone number the user already owns, in the user's current organization. Checks that the number is E.164 and not registered yet and, when agent_id is given, that the agent exists and is on a realtime model; then goes to /app/phone-numbers and opens the connect dialog there with the number, friendly name, agent and Account SID already filled in. It registers nothing by itself and waits for the user: they type their Twilio Auth Token into the dialog and click Connect. The auth token is a secret: this tool has no argument for it, and you must never ask the user for it in the chat, never repeat it and never pass it to any tool. Returns {ok: true, status: \"waiting_for_user\", user_action, then, phone_number, friendly_name, agent_id, agent_name, has_twilio_account_sid, voice_webhook: {url, method}, page}; tell the user what user_action says. After Connect the page shows the setup instructions: the user sets the number's voice webhook in the Twilio Console to voice_webhook.url with method POST. list_phone_numbers shows the number once it is registered. A value that is not valid, a number that is already registered or an agent that is not on a realtime model returns {ok: false, error} saying what to do instead, and nothing is opened.",
+      "description": "Start registering a Twilio phone number the user already owns, in the user's current organization. Checks that the number is E.164 and not registered yet and, when agent_id is given, that the agent exists; then goes to /app/phone-numbers and opens the connect dialog there with the number, friendly name, agent and Account SID already filled in. It registers nothing by itself and waits for the user: they type their Twilio Auth Token into the dialog and click Connect. The auth token is a secret: this tool has no argument for it, and you must never ask the user for it in the chat, never repeat it and never pass it to any tool. Returns {ok: true, status: \"waiting_for_user\", user_action, then, phone_number, friendly_name, agent_id, agent_name, has_twilio_account_sid, voice_webhook: {url, method}, page}; tell the user what user_action says. After Connect the page shows the setup instructions: the user sets the number's voice webhook in the Twilio Console to voice_webhook.url with method POST. list_phone_numbers shows the number once it is registered. A value that is not valid, a number that is already registered or an agent that does not exist returns {ok: false, error} saying what to do instead, and nothing is opened.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -16,7 +16,7 @@
           },
           "agent_id": {
             "type": ["string", "null"],
-            "description": "The agent that should answer calls to the number. It must be on a realtime model. Null registers the number without an agent; set_phone_number_agent attaches one later."
+            "description": "The agent that should answer calls to the number. Any agent can: the call runs on its voice model. Null registers the number without an agent; set_phone_number_agent attaches one later."
           },
           "twilio_account_sid": {
             "type": ["string", "null"],
@@ -30,7 +30,7 @@
     },
     "set_phone_number_agent": {
       "name": "set_phone_number_agent",
-      "description": "Choose which agent answers a registered phone number, or detach the number from its agent, in the user's current organization. Takes effect immediately: the next call to the number is answered by the new agent, and a detached number plays a short message and ends the call. Returns {ok: true, phone_number: {phone_number_id, phone_number, friendly_name, provider, ownership, agent_id, agent_name, created_at, updated_at}} with the number as it is now. The agent must be on a realtime model in its saved version; when it is not, or the number or agent does not exist, the result is {ok: false, error} with the reason and the number is unchanged.",
+      "description": "Choose which agent answers a registered phone number, or detach the number from its agent, in the user's current organization. Takes effect immediately: the next call to the number is answered by the new agent, and a detached number plays a short message and ends the call. Returns {ok: true, phone_number: {phone_number_id, phone_number, friendly_name, provider, ownership, agent_id, agent_name, created_at, updated_at}} with the number as it is now. Any agent can answer: the call runs on the voice model of its saved version, or on the platform's default voice model when it names none. When the number or agent does not exist, the result is {ok: false, error} with the reason and the number is unchanged.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -51,6 +51,6 @@
   },
   "prompt_reference": [
     "- `register_phone_number(phone_number, friendly_name?, agent_id?, twilio_account_sid?)`: open the connect dialog on `/app/phone-numbers` filled in. Registers nothing by itself: the user types the Twilio auth token there, which you never ask for in the chat, and clicks Connect.",
-    "- `set_phone_number_agent(phone_number_id, agent_id)`: route a number to an agent on a realtime model, or pass null as the agent_id to detach it. Takes effect at once."
+    "- `set_phone_number_agent(phone_number_id, agent_id)`: route a number to an agent, or pass null as the agent_id to detach it. Takes effect at once."
   ]
 }

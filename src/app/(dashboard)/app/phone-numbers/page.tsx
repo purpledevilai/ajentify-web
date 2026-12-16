@@ -271,7 +271,7 @@ export default function PhoneNumbersPage() {
         })),
         open_dialog: openDialog,
         note:
-          "Phone numbers route inbound Twilio calls to agents on a realtime model. To register a number, call the organization-wide tool register_phone_number from any page, or open_connect_dialog here, with what you already know (the number, a friendly name, the agent, the Account SID): the dialog opens with those filled in. The Twilio Auth Token is typed by the user into the dialog: never ask for it in the chat and never pass it to a tool or an action. After Connect the page shows the setup instructions for the voice webhook in the Twilio Console. To change which agent answers a number, or to detach it, call the organization-wide tool set_phone_number_agent, which takes effect at once. delete_phone_number opens a confirmation that only the user can click. Changing a number's friendly name, auth token or Account SID is done by the user from the row's menu. While a dialog is open, open_dialog says which one, what is filled in and what it is waiting for; otherwise it is null.",
+          "Phone numbers route inbound Twilio calls to agents. Any agent can answer a number: the call runs on the agent's voice model, or on the platform's default voice model when it names none. To register a number, call the organization-wide tool register_phone_number from any page, or open_connect_dialog here, with what you already know (the number, a friendly name, the agent, the Account SID): the dialog opens with those filled in. The Twilio Auth Token is typed by the user into the dialog: never ask for it in the chat and never pass it to a tool or an action. After Connect the page shows the setup instructions for the voice webhook in the Twilio Console. To change which agent answers a number, or to detach it, call the organization-wide tool set_phone_number_agent, which takes effect at once. delete_phone_number opens a confirmation that only the user can click. Changing a number's friendly name, auth token or Account SID is done by the user from the row's menu. While a dialog is open, open_dialog says which one, what is filled in and what it is waiting for; otherwise it is null.",
       },
       actions: {
         set_search: {
@@ -296,7 +296,7 @@ export default function PhoneNumbersPage() {
               agent_id: {
                 type: ["string", "null"],
                 description:
-                  "The agent that should answer calls to the number. It must be on a realtime model. Null leaves the number unattached.",
+                  "The agent that should answer calls to the number. Any agent can. Null leaves the number unattached.",
               },
               twilio_account_sid: {
                 type: ["string", "null"],
@@ -569,7 +569,7 @@ export default function PhoneNumbersPage() {
     <div className="space-y-6">
       <PageHeader
         title="Phone numbers"
-        subtitle="Twilio numbers that route inbound calls to your realtime agents."
+        subtitle="Twilio numbers that route inbound calls to your agents."
         actions={
           <>
             <Button variant="outline" onClick={() => openInstructions(null)}>
@@ -600,7 +600,7 @@ export default function PhoneNumbersPage() {
           <EmptyState
             icon={Phone}
             title="No phone numbers yet"
-            description="Connect a number you already own in Twilio and point it at a realtime agent. Ajentify answers the call with the agent's voice."
+            description="Connect a number you already own in Twilio and point it at an agent. Ajentify answers the call with the agent's voice."
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {buyButton}

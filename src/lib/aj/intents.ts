@@ -26,7 +26,7 @@ export interface RegisterPhoneNumberIntent {
   /** E.164, e.g. "+61481613228". */
   phone_number: string;
   friendly_name: string | null;
-  /** The agent that should answer; it must be on a realtime model. */
+  /** The agent that should answer. Any agent can. */
   agent_id: string | null;
   /** The `AC…` account sid. An identifier, not a secret. */
   twilio_account_sid: string | null;

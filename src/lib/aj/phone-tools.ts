@@ -13,19 +13,13 @@ import {
   type AjToolOk,
   type AjToolWaiting,
 } from "@/lib/aj/tool-result";
-import { getErrorCode } from "@/lib/api/errors";
 import { useAgentsStore } from "@/lib/stores/agents-store";
-import { useModelsStore } from "@/lib/stores/models-store";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { phoneNumbersActions, usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
 import { isE164, normalizePhoneInput } from "@/lib/telephony/e164";
 import { twilioVoiceWebhookUrl } from "@/lib/telephony/instructions";
-import {
-  isTwilioAccountSid,
-  looksLikeTwilioAuthToken,
-  realtimeAgents,
-} from "@/lib/telephony/twilio";
-import type { ApiAgent, ApiLLMModel, ApiPhoneNumber } from "@/types/api";
+import { isTwilioAccountSid, looksLikeTwilioAuthToken } from "@/lib/telephony/twilio";
+import type { ApiAgent, ApiPhoneNumber } from "@/types/api";
 
 /**
  * Aj's organization-wide tools for phone numbers.
@@ -36,7 +30,8 @@ import type { ApiAgent, ApiLLMModel, ApiPhoneNumber } from "@/types/api";
  * in. The token is not an argument of any tool and is in no result.
  *
  * Routing a number to an agent carries no secret, so `set_phone_number_agent`
- * writes at once.
+ * writes at once. Any agent can answer a number: a call runs on the agent's
+ * voice model, or on the platform's default voice model when it names none.
  */
 
 export const PHONE_NUMBERS_PATH = "/app/phone-numbers";
@@ -45,7 +40,7 @@ export interface RegisterPhoneNumberArgs {
   /** E.164, e.g. "+61481613228". */
   phone_number?: string | null;
   friendly_name?: string | null;
-  /** The agent that should answer; it must be on a realtime model. */
+  /** The agent that should answer. Any agent can. */
   agent_id?: string | null;
   /** The `AC…` account sid. An identifier, not a secret. */
   twilio_account_sid?: string | null;
@@ -113,8 +108,8 @@ function findAuthToken(args: Record<string, unknown>): string | null {
 
 /**
  * Checks what a registration starts from: the number is E.164 and not
- * registered yet, the account sid has the shape of one, the agent exists and
- * is on a realtime model. Shared by the `register_phone_number` tool and the
+ * registered yet, the account sid has the shape of one, the agent exists.
+ * Shared by the `register_phone_number` tool and the
  * Phone numbers page's `open_connect_dialog` action, so both refuse the same
  * values with the same words.
  *
@@ -179,26 +174,16 @@ export async function resolveRegisterPhoneNumber(
   let agent: ApiAgent | null = null;
   if (agentId) {
     let agents: ApiAgent[];
-    let models: ApiLLMModel[];
     try {
-      [agents, models] = await Promise.all([
-        useAgentsStore.getState().ensureLoaded(),
-        useModelsStore.getState().ensureLoaded(),
-      ]);
+      agents = await useAgentsStore.getState().ensureLoaded();
     } catch (err) {
-      return apiFailure(err, "could not load the organization's agents and models");
+      return apiFailure(err, "could not load the organization's agents");
     }
     agent = agents.find((a) => a.agent_id === agentId) ?? null;
     if (!agent) {
       return fail(
         `no agent with id '${agentId}' is in the active organization; list_agents returns the agent ids.`,
         "not_found"
-      );
-    }
-    if (realtimeAgents([agent], models).length === 0) {
-      return fail(
-        `agent '${agent.agent_name}' (${agent.agent_id}) is on ${agent.model_id ?? "the default model"}, which is not a realtime model, and only an agent on a realtime model can answer calls. Either change its model to a realtime one in the agent builder (/app/agents/${agent.agent_id}) and save, then call ${opts.caller} again; or leave \`agent_id\` out and attach an agent later with set_phone_number_agent.`,
-        "agent_not_realtime"
       );
     }
   }
@@ -317,17 +302,10 @@ async function setPhoneNumberAgent(
       : await phoneNumbersActions.attach(phoneNumberId, agentId);
   } catch (err) {
     if (detach) return apiFailure(err, `could not detach ${current.phone_number} from its agent`);
-    const failure = apiFailure(
+    return apiFailure(
       err,
       `could not route ${current.phone_number} to agent '${agentId}'; the number is unchanged`
     );
-    return getErrorCode(err) === "agent_not_realtime"
-      ? {
-          ...failure,
-          error: `${failure.error}. Change the agent's model to a realtime one in the agent builder (/app/agents/${agentId}) and save, then call set_phone_number_agent again.`,
-          code: "agent_not_realtime",
-        }
-      : failure;
   }
 
   return ok({ phone_number: toPhoneNumberSummary(saved, await loadAgentNames()) });

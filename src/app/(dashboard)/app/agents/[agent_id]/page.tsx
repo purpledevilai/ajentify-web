@@ -51,6 +51,7 @@ import { AgentSchedulesSection } from "@/components/blocks/agent-schedules-secti
 import { AgentPhoneNumberSection } from "@/components/blocks/agent-phone-number-section";
 import {
   StartSessionDialog,
+  type SessionKind,
   type StartSessionConfig,
 } from "@/components/blocks/start-session-dialog";
 import { AgentChatSessionDialog } from "@/components/blocks/agent-chat-session-dialog";
@@ -86,8 +87,15 @@ import {
   referencedIntegrationIds,
 } from "@/lib/integrations/snippet";
 import { toMcpConnectionSummary, toPhoneNumberSummary } from "@/lib/aj/summaries";
-import { useModelsStore } from "@/lib/stores/models-store";
-import { selectableModels } from "@/lib/models";
+import { useModelDefaultsStore, useModelsStore } from "@/lib/stores/models-store";
+import {
+  isVoiceModel,
+  messagingModelOptions,
+  modelKind,
+  resolveAgentModels,
+  selectableModels,
+  voiceModelOptions,
+} from "@/lib/models";
 import { usePdStore } from "@/lib/stores/parameter-definitions-store";
 import {
   schedulesActions,
@@ -197,7 +205,7 @@ async function checkToolIds(
   };
 }
 
-// --- MCP connections, integrations and the realtime voice, as Aj sees them ---
+// --- MCP connections, integrations, the voice model and the voice, as Aj sees them ---
 // The page data lists what the organization has, so Aj can attach by id
 // without leaving the page. This page's state once overflowed Aj's context
 // (the tool list above), so a row here is an id, a name and one line, picked
@@ -266,7 +274,7 @@ function capForAj<T>(rows: T[], isAttached: (row: T) => boolean): T[] {
   ].slice(0, AJ_LIST_CAP);
 }
 
-/** The voices the Realtime Voice picker offers, as `set_realtime_voice` takes them. */
+/** The voices the Voice picker offers, as `set_realtime_voice` takes them. */
 const REALTIME_VOICE_IDS = REALTIME_VOICES.map((v) => v.id);
 const AVAILABLE_REALTIME_VOICES = REALTIME_VOICES.map((v) => ({
   value: v.id,
@@ -298,11 +306,31 @@ const RealtimeVoiceArgs = z.strictObject({
     ),
 });
 
+const VoiceModelIdArgs = z.strictObject({
+  value: z
+    .string()
+    .trim()
+    .min(1)
+    .nullable()
+    .describe(
+      'A `model` with kind "voice" from `available_models` in the page state. null uses the platform default voice model.',
+    ),
+});
+
 const DRAFT_ARGS_SCHEMAS = {
   mcpConnectionId: z.toJSONSchema(McpConnectionIdArgs),
   integrationId: z.toJSONSchema(IntegrationIdArgs),
   realtimeVoice: z.toJSONSchema(RealtimeVoiceArgs),
+  voiceModelId: z.toJSONSchema(VoiceModelIdArgs),
 };
+
+/** The Voice model selector's first option: no model of the agent's own. */
+const DEFAULT_VOICE_MODEL_OPTION = "__platform_default__";
+
+/** "Default (gpt-realtime-2.1)", or "Default" while the platform's default is not known. */
+function defaultModelLabel(modelId: string | null | undefined): string {
+  return modelId ? `Default (${modelId})` : "Default";
+}
 
 /**
  * The organization's MCP connection with this id, or a refusal. Reads the
@@ -584,7 +612,7 @@ export default function AgentBuilderPage() {
   const paramDefs = usePdStore((s) => s.data);
   const ensurePds = usePdStore((s) => s.ensureLoaded);
   const models = useModelsStore((s) => s.data);
-  const modelsLoaded = useModelsStore((s) => s.loaded);
+  const modelDefaults = useModelDefaultsStore((s) => s.defaults);
   const ensureModels = useModelsStore((s) => s.ensureLoaded);
   const mcpConnections = useMcpConnectionsStore((s) => s.data);
   const ensureMcpConnections = useMcpConnectionsStore((s) => s.ensureLoaded);
@@ -610,6 +638,8 @@ export default function AgentBuilderPage() {
   >(null);
   const [deletingSchedule, setDeletingSchedule] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  // Which of the two header buttons was clicked: every agent can chat and call.
+  const [sessionKind, setSessionKind] = useState<SessionKind>("chat");
   const [sessionOpen, setSessionOpen] = useState(false);
   const [sessionConfig, setSessionConfig] = useState<StartSessionConfig | null>(
     null
@@ -648,7 +678,7 @@ export default function AgentBuilderPage() {
   useEffect(() => {
     // Warm dependent stores. The builder needs agents (for lookup), tools +
     // default tools (to render the attached-tool list with signatures),
-    // parameter definitions (custom-tool params), and models (model picker).
+    // parameter definitions (custom-tool params), and models (model pickers).
     ensureAgents();
     ensureTools();
     ensureDefaultTools();
@@ -856,11 +886,21 @@ export default function AgentBuilderPage() {
             : { tool_id: id, name: null, source: "unknown" };
         }),
         // Decommissioned models are left out: the API refuses to select them.
+        // `kind` says which draft field a model goes in: "messaging" for
+        // `model_id`, "voice" for `voice_model_id`.
         available_models: selectableModels(models).map((m) => ({
           model: m.model,
           model_provider: m.model_provider,
-          is_realtime: !!m.is_realtime,
+          kind: modelKind(m),
         })),
+        // What a null `draft.model_id` / `draft.voice_model_id` runs on. null
+        // while the models have not loaded, or on an API that does not say.
+        default_models: modelDefaults
+          ? {
+              model_id: modelDefaults.model_id ?? null,
+              voice_model_id: modelDefaults.voice_model_id ?? null,
+            }
+          : null,
         // What `set_realtime_voice` accepts: the picker's voices.
         available_realtime_voices: AVAILABLE_REALTIME_VOICES,
         // No list of the tools that could be attached: see `checkToolIds`.
@@ -916,7 +956,7 @@ export default function AgentBuilderPage() {
             }
           : null,
         note:
-          "The set_* actions, edit_prompt, the tool actions, the filesystem actions, the MCP connection actions and the integration actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. `attached_tools` is the tools on this draft, with their descriptions; the tools that could be attached are not listed on this page. Find a tool_id to attach with list_default_tools (built-in tools, by category) or list_tools (the organization's custom tools); an id that is in neither is rejected. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). attach_mcp_connection / detach_mcp_connection give the draft the tools selected on one of `available_mcp_connections` (named in `selected_tool_names`). attach_integration wires in one of `available_integrations` (a connected Google or Microsoft account): the integration_id goes into the draft prompt and the product's built-in tools onto the draft. `attached_integrations` are the ids the draft prompt mentions. `phone_numbers` are the numbers that answer calls for this agent. They are not part of the draft: attach or detach one with the organization-wide tool set_phone_number_agent, which takes effect at once and needs the saved agent to be on a realtime model (save a change of model first). While `phone_numbers_loading` is true that list is not complete yet. Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user, which `open_dialog` describes while it is open. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load." +
+          "The set_* actions, edit_prompt, the tool actions, the filesystem actions, the MCP connection actions and the integration actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Every agent has two models and can both chat and take voice calls: `draft.model_id` is the messaging model (text conversations) and `draft.voice_model_id` the voice model (voice calls, phone numbers included). null in either means the platform default, which `default_models` names when it is known. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. `attached_tools` is the tools on this draft, with their descriptions; the tools that could be attached are not listed on this page. Find a tool_id to attach with list_default_tools (built-in tools, by category) or list_tools (the organization's custom tools); an id that is in neither is rejected. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). attach_mcp_connection / detach_mcp_connection give the draft the tools selected on one of `available_mcp_connections` (named in `selected_tool_names`). attach_integration wires in one of `available_integrations` (a connected Google or Microsoft account): the integration_id goes into the draft prompt and the product's built-in tools onto the draft. `attached_integrations` are the ids the draft prompt mentions. `phone_numbers` are the numbers that answer calls for this agent. They are not part of the draft: attach or detach one with the organization-wide tool set_phone_number_agent, which takes effect at once; any agent can answer calls. While `phone_numbers_loading` is true that list is not complete yet. Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user, which `open_dialog` describes while it is open. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load." +
           (mcpConnections.length > AJ_LIST_CAP || integrations.length > AJ_LIST_CAP
             ? ` A list with a \`<list>_total\` beside it shows its first ${AJ_LIST_CAP} rows only, the attached ones among them; list_mcp_connections and list_integrations have every row.`
             : ""),
@@ -942,8 +982,13 @@ export default function AgentBuilderPage() {
         },
         set_model_id: {
           description:
-            "Set the LLM model the agent uses. Use list_models to see allowed values.",
+            'Set the messaging model (`draft.model_id`): the LLM that answers text conversations. `value` is a `model` with kind "messaging" in `available_models`; list_models has prices. A voice model is rejected here: that is set_voice_model_id.',
           argsSchema: z.toJSONSchema(z.object({ value: z.string() })),
+        },
+        set_voice_model_id: {
+          description:
+            'Set the voice model (`draft.voice_model_id`): the model that runs voice calls, in the browser and on a phone number. `value` is a `model` with kind "voice" in `available_models`, or null for the platform default (`default_models.voice_model_id`). Only changes the draft; call save. A messaging model is rejected here: that is set_model_id.',
+          argsSchema: DRAFT_ARGS_SCHEMAS.voiceModelId,
         },
         set_is_public: {
           description: "Toggle whether the agent is publicly addressable.",
@@ -1006,7 +1051,7 @@ export default function AgentBuilderPage() {
         },
         set_realtime_voice: {
           description:
-            "Set the voice a realtime model speaks with (`draft.realtime_voice`), as the Realtime Voice picker does. Only changes the draft; call save. Rejected when the draft's model is not a realtime model (`is_realtime` in `available_models`): set the model first. Not the same as set_voice_id, which is the ElevenLabs voice.",
+            "Set the voice the agent speaks with on voice calls (`draft.realtime_voice`), as the Voice picker under the Voice model selector does. It applies whichever voice model the agent uses. Only changes the draft; call save. Not the same as set_voice_id, which is the ElevenLabs voice.",
           argsSchema: DRAFT_ARGS_SCHEMAS.realtimeVoice,
         },
         attach_integration: {
@@ -1041,7 +1086,7 @@ export default function AgentBuilderPage() {
         },
       },
     }),
-    [agent_id, notFound, hydrating, form, toolsById, models, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems, schedulesSlice, attachedMcpConnectionIds, mcpConnections, attachedIntegrationIds, integrations, integrationTypes, agentPhoneNumbers, savedAgentName, phoneNumbersLoaded, phoneNumbersError, scheduleToDelete],
+    [agent_id, notFound, hydrating, form, toolsById, models, modelDefaults, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems, schedulesSlice, attachedMcpConnectionIds, mcpConnections, attachedIntegrationIds, integrations, integrationTypes, agentPhoneNumbers, savedAgentName, phoneNumbersLoaded, phoneNumbersError, scheduleToDelete],
   );
 
   useDoPageAction(
@@ -1089,9 +1134,60 @@ export default function AgentBuilderPage() {
             };
           }
         }
-        case "set_model_id":
-          setField("model_id", String((args as { value: unknown }).value ?? ""));
+        case "set_model_id": {
+          const value = String((args as { value: unknown }).value ?? "");
+          // The API refuses a voice model as the messaging model. A model the
+          // list does not have is left for the API to judge, as before.
+          const row = useModelsStore
+            .getState()
+            .data.find((m) => m.model === value);
+          if (isVoiceModel(row)) {
+            return {
+              ok: false,
+              error: `"${value}" is a voice model, so it cannot be the messaging model. Nothing was changed. Set it as the voice model with set_voice_model_id; set_model_id takes a model with kind "messaging" in \`available_models\`.`,
+            };
+          }
+          setField("model_id", value);
           return { ok: true };
+        }
+        case "set_voice_model_id": {
+          const parsed = VoiceModelIdArgs.safeParse(args);
+          if (!parsed.success) return invalidArgs(parsed.error);
+          const value = parsed.data.value;
+          if (value !== null) {
+            await useModelsStore
+              .getState()
+              .ensureLoaded()
+              .catch(() => {});
+            const modelList = useModelsStore.getState();
+            const row = modelList.data.find((m) => m.model === value);
+            if (!row && !modelList.loaded) {
+              return {
+                ok: false,
+                error: `The list of models could not be loaded${modelList.error ? ` (${modelList.error})` : ""}, so it cannot be checked that "${value}" is a voice model. Nothing was changed; try again.`,
+              };
+            }
+            if (!isVoiceModel(row)) {
+              return {
+                ok: false,
+                error: row
+                  ? `"${value}" is a messaging model, not a voice model. Nothing was changed. \`value\` must be a model with kind "voice" in \`available_models\`, or null for the platform default. A messaging model is set with set_model_id.`
+                  : `"${value}" is not a model the platform has. Nothing was changed. \`value\` must be a model with kind "voice" in \`available_models\`, or null for the platform default.`,
+              };
+            }
+            // A shut-down model can stay where it is saved, not be picked anew.
+            const saved = useAgentBuilderStore.getState().original?.voice_model_id;
+            if (row?.is_decommissioned && value !== saved) {
+              return {
+                ok: false,
+                error: `"${value}" has been shut down by its provider and can no longer be selected. Nothing was changed. \`value\` must be a model with kind "voice" in \`available_models\`, or null for the platform default.`,
+              };
+            }
+          }
+          const changed = liveDraft().voice_model_id !== value;
+          if (changed) setField("voice_model_id", value);
+          return { ok: true, changed, voice_model_id: value };
+        }
         case "set_is_public":
           setField("is_public", Boolean((args as { value: unknown }).value));
           return { ok: true };
@@ -1167,7 +1263,7 @@ export default function AgentBuilderPage() {
           );
           return { ok: true };
         }
-        // The MCP connection, realtime voice and integration actions read the
+        // The MCP connection, voice and integration actions read the
         // live stores as well as the live draft: Aj often makes several of
         // these calls in one turn, before this handler is re-registered.
         case "attach_mcp_connection": {
@@ -1232,33 +1328,9 @@ export default function AgentBuilderPage() {
           }
           const parsed = RealtimeVoiceArgs.safeParse({ ...args, value });
           if (!parsed.success) return invalidArgs(parsed.error);
-          // The picker is shown for a realtime model only; this follows it.
-          await useModelsStore
-            .getState()
-            .ensureLoaded()
-            .catch(() => {});
-          const modelList = useModelsStore.getState();
+          // Every agent has a voice model, so the picker is always there and
+          // the voice is never refused for the agent's models.
           const draft = liveDraft();
-          if (!draft.model_id) {
-            return {
-              ok: false,
-              error:
-                "The draft has no model, and a realtime voice is only for a realtime model. Nothing was changed. Set one first with set_model_id: a model with `is_realtime` true in `available_models`.",
-            };
-          }
-          const model = modelList.data.find((m) => m.model === draft.model_id);
-          if (!model && !modelList.loaded) {
-            return {
-              ok: false,
-              error: `The list of models could not be loaded${modelList.error ? ` (${modelList.error})` : ""}, so it cannot be checked that "${draft.model_id}" is a realtime model. Nothing was changed; try again.`,
-            };
-          }
-          if (!model?.is_realtime) {
-            return {
-              ok: false,
-              error: `The draft's model "${draft.model_id}" is not a realtime model, so it has no realtime voice. Nothing was changed. Set a realtime model first with set_model_id (a model with \`is_realtime\` true in \`available_models\`), then call this again.`,
-            };
-          }
           const changed = draft.realtime_voice !== parsed.data.value;
           if (changed) setField("realtime_voice", parsed.data.value);
           return { ok: true, changed, realtime_voice: parsed.data.value };
@@ -1392,7 +1464,9 @@ export default function AgentBuilderPage() {
           if (!store.isDirty()) {
             return { ok: true, saved: false, note: "There were no unsaved changes." };
           }
-          const savedFields = Object.keys(store.changedFields());
+          // What is sent, which for an agent saved before it had a voice
+          // model of its own is both models when either changed.
+          const savedFields = Object.keys(store.savePatch());
           await store.save();
           const { saveError: failed } = useAgentBuilderStore.getState();
           if (failed) return { ok: false, error: failed };
@@ -1523,8 +1597,23 @@ export default function AgentBuilderPage() {
   }
 
   const dirty = isDirty();
-  const sessionModel = models.find((m) => m.model === form.model_id);
-  const isRealtime = !!sessionModel?.is_realtime;
+  // The form holds the messaging model in `model_id` and the voice model in
+  // `voice_model_id` (the store moves a voice row out of `model_id` when it
+  // opens an agent saved before it had both). Read through the same helper
+  // as everywhere else, which also covers a form opened before the models
+  // list was in.
+  const agentModels = resolveAgentModels(form, models, modelDefaults);
+  const voiceModelSelection =
+    agentModels.voiceModelId ??
+    (agentModels.isLegacy ? agentModels.effectiveVoiceModelId : null);
+  const defaultVoiceModelLabel = defaultModelLabel(modelDefaults?.voice_model_id);
+  const modelById = (id: string | null) =>
+    id ? models.find((m) => m.model === id) : undefined;
+
+  function openSessionConfig(kind: SessionKind) {
+    setSessionKind(kind);
+    setConfigOpen(true);
+  }
 
   async function onDelete() {
     setDeleting(true);
@@ -1569,28 +1658,33 @@ export default function AgentBuilderPage() {
         onDiscard={discard}
         onSave={save}
         extraActions={
+          // Both are always offered: the messaging model answers a chat and
+          // the voice model a call, and each has a platform default.
           <span
-            title={
-              dirty
-                ? "Save changes to start a session"
-                : !form.model_id
-                  ? "Select a model to start a session"
-                  : undefined
-            }
+            className="flex items-center gap-1.5 sm:gap-2"
+            title={dirty ? "Save changes to start a session" : undefined}
           >
             <Button
               variant="outline"
               size="sm"
               className="sm:h-9 sm:px-4"
-              disabled={dirty || !form.model_id}
-              onClick={() => setConfigOpen(true)}
+              disabled={dirty}
+              aria-label="Chat"
+              onClick={() => openSessionConfig("chat")}
             >
-              {isRealtime ? (
-                <Mic className="size-4" />
-              ) : (
-                <MessageSquare className="size-4" />
-              )}
-              {isRealtime ? "Voice call" : "Chat"}
+              <MessageSquare className="size-4" />
+              <span className="hidden sm:inline">Chat</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="sm:h-9 sm:px-4"
+              disabled={dirty}
+              aria-label="Voice call"
+              onClick={() => openSessionConfig("voice")}
+            >
+              <Mic className="size-4" />
+              <span className="hidden sm:inline">Voice call</span>
             </Button>
           </span>
         }
@@ -1610,66 +1704,119 @@ export default function AgentBuilderPage() {
         </div>
       </div>
 
-      <BuilderSection title="Model" description="LLM that powers this agent.">
-        <Select
-          value={form.model_id}
-          onValueChange={(v) =>
-            setField("model_id", typeof v === "string" ? v : null)
-          }
-        >
-          <SelectTrigger className="w-full">
-            <SelectValue placeholder="Select a model" />
-          </SelectTrigger>
-          <SelectContent>
-            {selectableModels(models, form.model_id).map((m) => (
-              <SelectItem key={m.model} value={m.model}>
-                {m.model}{" "}
-                <span className="text-muted-foreground text-xs">
-                  ({m.model_provider}
-                  {m.is_decommissioned ? ", decommissioned" : ""})
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {models.find((m) => m.model === form.model_id)?.is_decommissioned && (
-          <div
-            role="alert"
-            className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+      <BuilderSection
+        title="Models"
+        description="The model that answers in text and the model that runs voice calls. Every agent can do both."
+      >
+        <div className="space-y-2">
+          <Label htmlFor="messaging-model">Messaging model</Label>
+          <p className="text-muted-foreground text-xs">
+            Answers chats, scheduled runs and messages from other agents.
+          </p>
+          <Select
+            value={agentModels.messagingModelId}
+            onValueChange={(v) =>
+              setField("model_id", typeof v === "string" ? v : null)
+            }
           >
-            <Info className="text-destructive mt-0.5 size-4 shrink-0" />
-            <p className="text-sm">
-              {form.model_id} has been shut down by its provider. Conversations
-              with this agent fail until you choose another model.
-            </p>
-          </div>
-        )}
-        {(() => {
-          const selectedModel = models.find((m) => m.model === form.model_id);
-          if (!selectedModel?.is_realtime) return null;
-          return (
-            <>
-              <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 dark:border-blue-900 dark:bg-blue-950/40">
-                <Info className="text-blue-600 dark:text-blue-400 mt-0.5 size-4 shrink-0" />
-                <p className="text-sm text-blue-800 dark:text-blue-200">
-                  This is a realtime model. It&apos;s only available through voice
-                  conversations and uses OpenAI&apos;s Realtime API for low-latency
-                  speech-to-speech interaction.
-                </p>
-              </div>
-              <div className="space-y-2">
-                <Label>Realtime Voice</Label>
-                <p className="text-muted-foreground text-xs">
-                  Choose the voice your agent will use. Click to select and hear a preview.
-                </p>
-                <RealtimeVoiceSelector
-                  value={form.realtime_voice}
-                  onChange={(v) => setField("realtime_voice", v)}
-                />
-              </div>
-            </>
-          );
-        })()}
+            <SelectTrigger
+              id="messaging-model"
+              className="w-full"
+              aria-label="Messaging model"
+            >
+              {/* An agent that names no messaging model runs on the platform's. */}
+              <SelectValue placeholder={defaultModelLabel(modelDefaults?.model_id)} />
+            </SelectTrigger>
+            <SelectContent>
+              {messagingModelOptions(models, agentModels.messagingModelId).map((m) => (
+                <SelectItem key={m.model} value={m.model}>
+                  {m.model}{" "}
+                  <span className="text-muted-foreground text-xs">
+                    ({m.model_provider}
+                    {m.is_decommissioned ? ", decommissioned" : ""})
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {modelById(agentModels.messagingModelId)?.is_decommissioned && (
+            <div
+              role="alert"
+              className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+            >
+              <Info className="text-destructive mt-0.5 size-4 shrink-0" />
+              <p className="text-sm">
+                {agentModels.messagingModelId} has been shut down by its provider.
+                Text conversations with this agent fail until you choose another
+                messaging model.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="voice-model">Voice model</Label>
+          <p className="text-muted-foreground text-xs">
+            Runs voice calls, in the browser and on a phone number. During a
+            call it answers by itself: the messaging model is not used.
+          </p>
+          <Select
+            value={voiceModelSelection ?? DEFAULT_VOICE_MODEL_OPTION}
+            onValueChange={(v) =>
+              setField(
+                "voice_model_id",
+                typeof v === "string" && v !== DEFAULT_VOICE_MODEL_OPTION ? v : null
+              )
+            }
+          >
+            <SelectTrigger id="voice-model" className="w-full" aria-label="Voice model">
+              <SelectValue>
+                {(value) =>
+                  typeof value !== "string" || value === DEFAULT_VOICE_MODEL_OPTION
+                    ? defaultVoiceModelLabel
+                    : value
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_VOICE_MODEL_OPTION}>
+                {defaultVoiceModelLabel}
+              </SelectItem>
+              {voiceModelOptions(models, voiceModelSelection).map((m) => (
+                <SelectItem key={m.model} value={m.model}>
+                  {m.model}{" "}
+                  <span className="text-muted-foreground text-xs">
+                    ({m.model_provider}
+                    {m.is_decommissioned ? ", decommissioned" : ""})
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {modelById(voiceModelSelection)?.is_decommissioned && (
+            <div
+              role="alert"
+              className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+            >
+              <Info className="text-destructive mt-0.5 size-4 shrink-0" />
+              <p className="text-sm">
+                {voiceModelSelection} has been shut down by its provider. Voice
+                calls with this agent fail until you choose another voice model.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <Label>Voice</Label>
+          <p className="text-muted-foreground text-xs">
+            The voice your agent speaks with on calls. Click to select and hear a preview.
+          </p>
+          <RealtimeVoiceSelector
+            value={form.realtime_voice}
+            onChange={(v) => setField("realtime_voice", v)}
+          />
+        </div>
       </BuilderSection>
 
       <BuilderSection
@@ -1919,11 +2066,7 @@ export default function AgentBuilderPage() {
         usesPromptArgs={form.uses_prompt_args}
       />
 
-      <AgentPhoneNumberSection
-        agentId={agent_id}
-        // Unknown until the models list is in; then "is the picked model realtime".
-        realtime={modelsLoaded ? isRealtime : null}
-      />
+      <AgentPhoneNumberSection agentId={agent_id} />
 
       <BuilderSection
         title="MCP connections"
@@ -2124,7 +2267,7 @@ export default function AgentBuilderPage() {
       <StartSessionDialog
         open={configOpen}
         onOpenChange={setConfigOpen}
-        isRealtime={isRealtime}
+        kind={sessionKind}
         usesPromptArgs={form.uses_prompt_args}
         promptArgNames={form.prompt_arg_names}
         onStart={(config) => {
@@ -2136,7 +2279,7 @@ export default function AgentBuilderPage() {
 
       {sessionOpen &&
         sessionConfig &&
-        (isRealtime ? (
+        (sessionKind === "voice" ? (
           <AgentVoiceSessionDialog
             open={sessionOpen}
             onOpenChange={setSessionOpen}

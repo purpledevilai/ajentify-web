@@ -501,7 +501,6 @@ describe("/app/phone-numbers page", () => {
     it.each([
       ["a number that is not E.164", { phone_number: "0481 613 228" }, "invalid_arguments", "is not an E.164 phone number"],
       ["a number that is already registered", { phone_number: "+61400000000" }, "conflict", "already registered in this organization (phone_number_id pn_front)"],
-      ["an agent that is not on a realtime model", { phone_number: "+61481613228", agent_id: "ag_text" }, "agent_not_realtime", "agent 'Texty' (ag_text) is on gpt-4o"],
       ["an agent that does not exist", { phone_number: "+61481613228", agent_id: "ag_gone" }, "not_found", "no agent with id 'ag_gone'"],
       ["an Account SID of the wrong shape", { phone_number: "+61481613228", twilio_account_sid: "AC123" }, "invalid_arguments", "is not a Twilio Account SID"],
     ])("refuses %s and opens nothing", async (_label, args, code, message) => {
@@ -516,6 +515,40 @@ describe("/app/phone-numbers page", () => {
       expect(result.error).toContain(message);
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(openDialog()).toBeNull();
+    });
+
+    it("opens the dialog for an agent on a text model: any agent can answer calls", async () => {
+      await renderPage();
+
+      const result = await act(() =>
+        doPageAction!("open_connect_dialog", { phone_number: "+61481613228", agent_id: "ag_text" })
+      );
+
+      expect(result).toMatchObject({
+        ok: true,
+        status: "waiting_for_user",
+        open_dialog: { kind: "connect_phone_number", agent_id: "ag_text" },
+      });
+      await screen.findByRole("dialog");
+      expect(screen.getByRole("combobox", { name: "Answering agent" })).toHaveTextContent("Texty");
+      expect(JSON.stringify(result)).not.toMatch(/realtime/i);
+    });
+
+    it("tells Aj and the user that any agent can answer, with no mention of realtime", async () => {
+      await renderPage();
+      const { data, actions } = getPageData!();
+      const agentArgument = (
+        actions.open_connect_dialog as {
+          argsSchema: { properties: Record<string, { description: string }> };
+        }
+      ).argsSchema.properties.agent_id.description;
+      expect(String(data.note)).toContain("Any agent can answer a number");
+      expect(agentArgument).toContain("Any agent can.");
+      expect(`${String(data.note)} ${agentArgument}`).not.toMatch(/realtime/i);
+      expect(
+        screen.getByText("Twilio numbers that route inbound calls to your agents.")
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/realtime/i)).not.toBeInTheDocument();
     });
 
     it("refuses the auth token as an argument, opens nothing and does not repeat it", async () => {

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Info, Phone, PhoneOff, Plus, ShoppingCart } from "lucide-react";
+import { Phone, PhoneOff, Plus, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/primitives/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,11 +26,6 @@ import type { ApiPhoneNumber } from "@/types/api";
 
 export interface AgentPhoneNumberSectionProps {
   agentId: string;
-  /**
-   * Whether the agent's current model is realtime. `null` while the models
-   * list hasn't loaded yet (no hint is shown until we know).
-   */
-  realtime: boolean | null;
 }
 
 function numberLabel(n: ApiPhoneNumber): string {
@@ -41,9 +36,10 @@ function numberLabel(n: ApiPhoneNumber): string {
  * "Phone number" section of the agent builder: the org's numbers routed to
  * this agent, with attach/detach. Numbers are their own resource (like
  * schedules), so this writes the phone-numbers store directly rather than
- * going through the builder's dirty/save flow.
+ * going through the builder's dirty/save flow. Any agent can take a number:
+ * calls run on its voice model, or on the platform's default voice model.
  */
-export function AgentPhoneNumberSection({ agentId, realtime }: AgentPhoneNumberSectionProps) {
+export function AgentPhoneNumberSection({ agentId }: AgentPhoneNumberSectionProps) {
   // Filter in a memo rather than in the selector: a selector that returns a
   // fresh array every call would re-render on every store change.
   const data = usePhoneNumbersStore((s) => s.data);
@@ -65,7 +61,6 @@ export function AgentPhoneNumberSection({ agentId, realtime }: AgentPhoneNumberS
   const [detachingId, setDetachingId] = useState<string | null>(null);
 
   const picked = unattached.find((n) => n.phone_number_id === pickedId) ?? null;
-  const canAttach = realtime !== false;
 
   const attach = async () => {
     if (!picked || attaching) return;
@@ -98,7 +93,7 @@ export function AgentPhoneNumberSection({ agentId, realtime }: AgentPhoneNumberS
   return (
     <BuilderSection
       title="Phone number"
-      description="Route inbound calls on a Twilio number to this agent. Calls use the agent's realtime voice."
+      description="Route inbound calls on a Twilio number to this agent. Calls use the agent's voice model and voice."
       actions={
         <Button asChild type="button" variant="outline" size="sm">
           <Link href="/app/phone-numbers">
@@ -108,19 +103,6 @@ export function AgentPhoneNumberSection({ agentId, realtime }: AgentPhoneNumberS
         </Button>
       }
     >
-      {realtime === false && (
-        <div
-          className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 dark:border-blue-900 dark:bg-blue-950/40"
-          data-testid="phone-realtime-hint"
-        >
-          <Info className="text-blue-600 dark:text-blue-400 mt-0.5 size-4 shrink-0" />
-          <p className="text-sm text-blue-800 dark:text-blue-200">
-            Phone calls need a realtime model. Switch this agent&apos;s model to a
-            realtime one (and save) to attach a number.
-          </p>
-        </div>
-      )}
-
       {showSkeleton ? (
         <div className="space-y-2" data-testid="phone-numbers-loading">
           <Skeleton className="h-16 w-full" />
@@ -186,11 +168,7 @@ export function AgentPhoneNumberSection({ agentId, realtime }: AgentPhoneNumberS
                 value={pickedId}
                 onValueChange={(v) => setPickedId(typeof v === "string" ? v : null)}
               >
-                <SelectTrigger
-                  className="w-full sm:flex-1"
-                  aria-label="Number to attach"
-                  disabled={!canAttach}
-                >
+                <SelectTrigger className="w-full sm:flex-1" aria-label="Number to attach">
                   <SelectValue placeholder="Choose a number…">
                     {(value) => {
                       const n = unattached.find((x) => x.phone_number_id === value);
@@ -211,7 +189,7 @@ export function AgentPhoneNumberSection({ agentId, realtime }: AgentPhoneNumberS
                 variant="outline"
                 size="sm"
                 className="sm:h-9 sm:px-4"
-                disabled={!picked || !canAttach || attaching}
+                disabled={!picked || attaching}
                 onClick={() => void attach()}
               >
                 <Plus className="size-4" />

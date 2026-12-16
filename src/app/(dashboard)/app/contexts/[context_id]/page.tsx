@@ -16,6 +16,7 @@ import { contextsApi } from "@/lib/api/contexts";
 import { getErrorMessage } from "@/lib/api/errors";
 import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useModelsStore } from "@/lib/stores/models-store";
+import { modelKind } from "@/lib/models";
 import { formatDateTime } from "@/lib/utils/date";
 import { cn, formatCurrency } from "@/lib/utils";
 import type { ApiContext, ApiContextMessage } from "@/types/api";
@@ -193,7 +194,8 @@ export default function ContextDetailPage() {
   const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
 
   useEffect(() => {
-    // Needed to resolve the context's model (voice vs text) and agent name.
+    // The models say what kind the context's model is (a label only); the
+    // agents give the name shown in the voice dialog.
     ensureModels();
     ensureAgents();
   }, [ensureModels, ensureAgents]);
@@ -262,12 +264,18 @@ export default function ContextDetailPage() {
     () => (context ? agents.find((a) => a.agent_id === context.agent_id) : undefined),
     [agents, context],
   );
-  // The model the context was created with. Older contexts predate
-  // `model_id` on the row — fall back to the agent's current model.
-  const sessionModelId = context?.model_id || agent?.model_id || null;
-  const sessionModel = models.find((m) => m.model === sessionModelId);
-  const isRealtime = !!sessionModel?.is_realtime;
-  const canOpen = !!context && !!sessionModelId;
+  // Any conversation can be continued in text and by voice, whatever it was
+  // started as: a chat runs on the context's messaging model (`model_id`) and
+  // a call on the agent's voice model, each with a platform default. So
+  // neither button depends on the model.
+  //
+  // `model_id` is the messaging model, except on a conversation started as a
+  // voice call before agents had two models: there it is a voice row, and the
+  // field is labelled as what it holds. null while the row is not known.
+  const contextModel = context?.model_id
+    ? models.find((m) => m.model === context.model_id)
+    : undefined;
+  const contextModelKind = contextModel ? modelKind(contextModel) : null;
   const agentName = agent?.agent_name ?? context?.agent_id ?? "Agent";
 
   const handleSessionOpenChange = useCallback(
@@ -291,19 +299,18 @@ export default function ContextDetailPage() {
               agent_id: context.agent_id,
               client_id: context.client_id,
               model_id: context.model_id,
+              model_kind: contextModelKind,
               created_at: context.created_at,
               updated_at: context.updated_at,
               message_count: context.messages?.length ?? 0,
             }
           : null,
-        session_model_id: sessionModelId,
-        session_kind: isRealtime ? "voice" : "chat",
         session_open: sessionOpen,
-        note: "Context inspector. The header button opens this context in the full chat page (/app/chat/<context_id>) for text agents, or a voice session dialog for realtime agents. The messages are not in this page's state: read them with the read_context tool, passing this context_id.",
+        note: "Context inspector. The header has two buttons, for any conversation: Chat opens this context in the full chat page (/app/chat/<context_id>) and Voice call opens a voice session on this same context in a dialog (`session_open` is true while it is open). `context.model_id` is the model the conversation was created with: its messaging model, or a voice model (`model_kind` says which) when it was started as a voice call before agents had two models. A call always runs on the agent's current voice model. The messages are not in this page's state: read them with the read_context tool, passing this context_id.",
       },
       actions: {},
     }),
-    [contextId, loading, error, context, sessionModelId, isRealtime, sessionOpen],
+    [contextId, loading, error, context, contextModelKind, sessionOpen],
   );
 
   return (
@@ -323,39 +330,23 @@ export default function ContextDetailPage() {
         {!loading && !error && context && (
           <div className="ml-auto flex items-center gap-2">
             <RefreshButton refreshing={refreshing} onClick={() => void refresh()} />
-            <span
-              title={
-                !sessionModelId
-                  ? "This context has no model to open a session with"
-                  : undefined
-              }
+            {/* Text continues in the full chat page; a call opens in a dialog. */}
+            <Button asChild variant="outline" size="sm" className="sm:h-9 sm:px-4">
+              <Link href={`/app/chat/${context.context_id}`} aria-label="Chat">
+                <MessageSquare className="size-4" />
+                <span className="hidden sm:inline">Chat</span>
+              </Link>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="sm:h-9 sm:px-4"
+              aria-label="Voice call"
+              onClick={() => setSessionOpen(true)}
             >
-              {isRealtime ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="sm:h-9 sm:px-4"
-                  disabled={!canOpen}
-                  onClick={() => setSessionOpen(true)}
-                >
-                  <Mic className="size-4" />
-                  Voice call
-                </Button>
-              ) : canOpen ? (
-                // Text contexts open in the full chat page.
-                <Button asChild variant="outline" size="sm" className="sm:h-9 sm:px-4">
-                  <Link href={`/app/chat/${context.context_id}`}>
-                    <MessageSquare className="size-4" />
-                    Chat
-                  </Link>
-                </Button>
-              ) : (
-                <Button variant="outline" size="sm" className="sm:h-9 sm:px-4" disabled>
-                  <MessageSquare className="size-4" />
-                  Chat
-                </Button>
-              )}
-            </span>
+              <Mic className="size-4" />
+              <span className="hidden sm:inline">Voice call</span>
+            </Button>
           </div>
         )}
       </div>
@@ -391,7 +382,16 @@ export default function ContextDetailPage() {
                 value={context.client_id || "—"}
                 copyable={context.client_id || undefined}
               />
-              <HeaderField label="Model" value={context.model_id || "—"} />
+              <HeaderField
+                label={
+                  contextModelKind === "voice"
+                    ? "Voice model"
+                    : contextModelKind === "messaging"
+                      ? "Messaging model"
+                      : "Model"
+                }
+                value={context.model_id || "—"}
+              />
               <HeaderField
                 label="Context used"
                 value={
@@ -472,8 +472,8 @@ export default function ContextDetailPage() {
         </>
       )}
 
-      {/* Only voice sessions open in a dialog; text contexts link to /app/chat. */}
-      {sessionOpen && context && isRealtime && (
+      {/* A call opens in a dialog; text links to /app/chat. */}
+      {sessionOpen && context && (
         <ContextVoiceSessionDialog
           open={sessionOpen}
           onOpenChange={handleSessionOpenChange}

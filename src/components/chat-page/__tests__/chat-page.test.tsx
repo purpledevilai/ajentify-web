@@ -135,6 +135,7 @@ vi.mock("@/lib/api/api-keys", () => ({ apiKeysApi: { generate: vi.fn() } }));
 
 import { ChatPage } from "../chat-page";
 import { ApiError } from "@/lib/api/errors";
+import { lastAgentStorageKey } from "@/lib/chat-page/helpers";
 
 // jsdom has no matchMedia (used by `useIsMobile`).
 Object.defineProperty(window, "matchMedia", {
@@ -182,17 +183,58 @@ async function renderExisting(id: string) {
 // ---------------------------------------------------------------------------
 
 describe("ChatPage — new chat (/app/chat)", () => {
-  it("starts a draft, shows the hero and only chat-capable agents", async () => {
+  it("starts a draft, shows the hero and lists every agent, whatever its model", async () => {
     render(<ChatPage />);
     expect(sdk.clearCurrent).toHaveBeenCalled();
     expect(sdk.createNew).toHaveBeenCalledTimes(1);
     expect(sdk.ensureLoaded).toHaveBeenCalled();
     expect(screen.getByText("What can I help with?")).toBeInTheDocument();
-    // Realtime agent is excluded; first chat agent is preselected.
+    // The first agent is preselected.
     const picker = screen.getByRole("combobox", { name: "Agent" });
     expect(picker).toHaveTextContent("Concierge");
-    expect(picker).not.toHaveTextContent("Voice bot");
     expect(sdk.switchTo).not.toHaveBeenCalled();
+
+    // "Voice bot" still has a voice row in `model_id` (an agent saved before
+    // `voice_model_id` existed). It can chat like any other: text runs on the
+    // platform's default model.
+    fireEvent.click(picker);
+    await screen.findByRole("option", { name: "Concierge" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Concierge",
+      "Voice bot",
+    ]);
+  });
+
+  it("starts a chat with an agent whose model_id is a voice row", async () => {
+    sdk.status = "draft";
+    render(<ChatPage />);
+    const picker = screen.getByRole("combobox", { name: "Agent" });
+    fireEvent.click(picker);
+    // base-ui only commits a click on the highlighted option; hover first.
+    const option = await screen.findByRole("option", { name: "Voice bot" });
+    fireEvent.mouseMove(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(picker).toHaveTextContent("Voice bot"));
+
+    const box = screen.getByRole("textbox", { name: "Message" });
+    expect(box).not.toBeDisabled();
+    expect(box).toHaveAttribute("placeholder", "Message Voice bot…");
+    // Remembered for the next visit, like any other pick.
+    expect(window.localStorage.getItem(lastAgentStorageKey("org1"))).toBe("ag2");
+  });
+
+  it("keeps the history of every agent, the ones on a voice row included", async () => {
+    sdk.history = [
+      { context_id: "h1", agent: { agent_id: "ag1", agent_name: "Concierge" }, last_message: "Text chat", updated_at: 2 },
+      { context_id: "h2", agent: { agent_id: "ag2", agent_name: "Voice bot" }, last_message: "Voice chat", updated_at: 1 },
+      // An agent of another organization is still narrowed out.
+      { context_id: "h3", agent: { agent_id: "ag_other_org", agent_name: "Elsewhere" }, last_message: "Other org", updated_at: 1 },
+    ];
+    render(<ChatPage />);
+    // The rail is rendered twice (desktop column + mobile drawer); count in the column.
+    await waitFor(() => expect(screen.getAllByText("Text chat").length).toBeGreaterThan(0));
+    expect(screen.getAllByText("Voice chat").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Other org")).not.toBeInTheDocument();
   });
 
   it("lets the user send the first message while in draft (the send materialises the context)", async () => {

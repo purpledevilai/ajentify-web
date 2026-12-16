@@ -34,7 +34,7 @@ import { useDataWindowsStore } from "@/lib/stores/data-windows-store";
 import { useJsonDocumentsStore } from "@/lib/stores/json-documents-store";
 import { useStagesStore } from "@/lib/stores/stages-store";
 import { useModelsStore } from "@/lib/stores/models-store";
-import { selectableModels } from "@/lib/models";
+import { modelKind, selectableModels } from "@/lib/models";
 import { useMcpConnectionsStore } from "@/lib/stores/mcp-connections-store";
 import { useFilesystemsStore } from "@/lib/stores/filesystems-store";
 import { usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
@@ -1071,7 +1071,12 @@ export function createAjToolHandlers(deps: AjToolDeps): ToolHandlers<AjTools> {
     list_models: async () => {
       await useModelsStore.getState().ensureLoaded();
       // Only models that can still be selected (not shut down by their provider).
-      return selectableModels(useModelsStore.getState().data);
+      // `kind` says which agent field a model goes in: "messaging" for
+      // `model_id`, "voice" for `voice_model_id`.
+      return selectableModels(useModelsStore.getState().data).map((m) => ({
+        ...m,
+        kind: modelKind(m),
+      }));
     },
   };
 }

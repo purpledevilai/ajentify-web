@@ -31,7 +31,6 @@ import { apiKeysApi } from "@/lib/api/api-keys";
 import { ApiError, getErrorMessage } from "@/lib/api/errors";
 import { useAuthStore } from "@/lib/stores/auth-store";
 import { useAgentsStore } from "@/lib/stores/agents-store";
-import { useModelsStore } from "@/lib/stores/models-store";
 import { ContextUsage } from "@/components/primitives/context-usage";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { chatWebsocketUrl } from "@/lib/session/start-agent-session";
@@ -76,17 +75,13 @@ export function ChatPage({ contextId }: ChatPageProps) {
   const agentsLoaded = useAgentsStore((s) => s.loaded);
   const agentsLoading = useAgentsStore((s) => s.loading);
   const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
-  const models = useModelsStore((s) => s.data);
 
   useEffect(() => {
     void ensureAgents();
   }, [ensureAgents]);
 
-  // Chat-capable agents: drop realtime (voice-only) models.
-  const chatAgents = useMemo(() => {
-    const realtime = new Set(models.filter((m) => m.is_realtime).map((m) => m.model));
-    return agents.filter((a) => !a.model_id || !realtime.has(a.model_id));
-  }, [agents, models]);
+  // Every agent can chat: text runs on its messaging model, or on the
+  // platform's default when it names none. No agent is left out for its model.
 
   // The user's explicit pick (or the remembered one); resolved against the
   // available list so a stale/foreign id falls back to the first agent.
@@ -94,8 +89,8 @@ export function ChatPage({ contextId }: ChatPageProps) {
     readLastAgentId(activeOrgId)
   );
   const selectedAgentId = useMemo(
-    () => resolveInitialAgentId(chatAgents, chosenAgentId),
-    [chatAgents, chosenAgentId]
+    () => resolveInitialAgentId(agents, chosenAgentId),
+    [agents, chosenAgentId]
   );
   const selectAgent = useCallback(
     (id: string) => {
@@ -184,7 +179,7 @@ export function ChatPage({ contextId }: ChatPageProps) {
         <ChatPageInner
           routeContextId={contextId}
           preflightRef={preflightRef}
-          agents={chatAgents}
+          agents={agents}
           agentsLoading={agentsLoading && !agentsLoaded}
           agentsLoaded={agentsLoaded}
           selectedAgentId={selectedAgentId}

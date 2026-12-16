@@ -7,7 +7,8 @@
  * `x-ajentify-type: "edits"` marker to recognise the pseudo-type on reload.
  *
  * Python tools apply the edits with `new_text = aj_apply_edits(old_text, edits)`;
- * client-side tools use `applyEdits(oldText, edits)` from @ajentify/chat / voice.
+ * client-side tools use `applyEdits(oldText, edits)` from @ajentify/chat (the
+ * standalone voice package, which this app no longer uses, ships the same function).
  */
 
 export const EDITS_TYPE_MARKER = "x-ajentify-type";

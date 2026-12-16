@@ -21,25 +21,6 @@ vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: (...a: unknown[]) => toastError(...a) },
 }));
 
-// The voice dialog pulls in the voice SDK UI; it only mounts on demand. The
-// stand-in shows what it was opened with.
-vi.mock("@/components/blocks/context-voice-session-dialog", () => ({
-  ContextVoiceSessionDialog: (props: {
-    open: boolean;
-    contextId: string;
-    clientId: string | null;
-    agentName: string;
-  }) =>
-    props.open ? (
-      <div
-        data-testid="voice-dialog"
-        data-context-id={props.contextId}
-        data-client-id={props.clientId ?? ""}
-        data-agent-name={props.agentName}
-      />
-    ) : null,
-}));
-
 const ensureLoaded = vi.fn();
 // A models list with a voice row and a text row, and agents on each: the page
 // must not read either to decide what it offers (only to label the model).
@@ -133,27 +114,31 @@ describe("ContextDetailPage refresh", () => {
     // Chat continues in the full chat page.
     const chat = screen.getByRole("link", { name: "Chat" });
     expect(chat).toHaveAttribute("href", "/app/chat/ctx1");
-    // Voice call opens on this same context.
-    const call = screen.getByRole("button", { name: "Voice call" });
-    expect(call).toBeEnabled();
-    expect(screen.queryByTestId("voice-dialog")).toBeNull();
+    // Voice call continues there too, on this same context, starting a call.
+    const call = screen.getByRole("link", { name: "Voice call" });
+    expect(call).toHaveAttribute("href", "/app/chat/ctx1?call=1");
+    // A link, not a dialog: nothing else is on the page for it.
+    expect(screen.queryByRole("button", { name: "Voice call" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens the voice dialog on this same context, also for a text conversation", async () => {
+  it("Voice call is a plain link beside Chat: clicking it opens no dialog on this page", async () => {
     get.mockResolvedValueOnce(context());
     render(<ContextDetailPage />);
     await screen.findByText("hello");
-    expect(page.getData!().data.session_open).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Voice call" }));
+    const call = screen.getByRole("link", { name: "Voice call" });
+    expect(call.tagName).toBe("A");
+    // jsdom does not navigate; the page itself must not react to the click.
+    call.addEventListener("click", (e) => e.preventDefault());
+    fireEvent.click(call);
 
-    const dialog = await screen.findByTestId("voice-dialog");
-    expect(dialog).toHaveAttribute("data-context-id", "ctx1");
-    expect(dialog).toHaveAttribute("data-client-id", "c1");
-    expect(dialog).toHaveAttribute("data-agent-name", "Concierge");
-    expect(page.getData!().data.session_open).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(get).toHaveBeenCalledTimes(1);
     // Both actions stay in the header.
-    expect(screen.getByRole("link", { name: "Chat" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Chat" })).toHaveAttribute("href", "/app/chat/ctx1");
+    // The page no longer has a session of its own to report.
+    expect(page.getData!().data).not.toHaveProperty("session_open");
   });
 
   it("tells Aj that both are offered, and no longer names one session kind", async () => {
@@ -167,7 +152,11 @@ describe("ContextDetailPage refresh", () => {
     expect(data.context).toMatchObject({ model_id: "gpt", model_kind: "messaging" });
     const note = String(data.note);
     expect(note).toContain("Chat opens this context in the full chat page (/app/chat/<context_id>)");
-    expect(note).toContain("Voice call opens a voice session on this same context");
+    expect(note).toContain(
+      "Voice call opens it there too and starts a voice call on it (/app/chat/<context_id>?call=1)"
+    );
+    expect(note).not.toMatch(/dialog/i);
+    expect(note).not.toContain("session_open");
     expect(note).not.toMatch(/realtime/i);
   });
 
@@ -187,7 +176,10 @@ describe("ContextDetailPage refresh", () => {
     expect(screen.queryByText("Messaging model")).not.toBeInTheDocument();
     expect(page.getData!().data.context).toMatchObject({ model_id: "rt", model_kind: "voice" });
     expect(screen.getByRole("link", { name: "Chat" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Voice call" })).toBeEnabled();
+    expect(screen.getByRole("link", { name: "Voice call" })).toHaveAttribute(
+      "href",
+      "/app/chat/ctx1?call=1"
+    );
   });
 
   it("says just 'Model' for a model the list does not have", async () => {

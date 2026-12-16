@@ -148,21 +148,6 @@
   .font-display {
     font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
   }
-  /* A dialog backdrop while the Aj panel is docked (`ui/dialog.tsx`). The
-   * panel fills the bottom right corner of the viewport, under the top bar:
-   * the backdrop keeps everything else and is cut out there, so the panel is
-   * neither dimmed nor blurred and takes its own clicks. `@/lib/aj/panel-inset`
-   * sets the two variables on <html>. */
-  .clip-beside-aj-panel {
-    clip-path: polygon(
-      0 0,
-      100% 0,
-      100% var(--aj-panel-top, 0px),
-      calc(100% - var(--aj-panel-inset, 0px)) var(--aj-panel-top, 0px),
-      calc(100% - var(--aj-panel-inset, 0px)) 100%,
-      0 100%
-    );
-  }
 }
 
 @layer base {
@@ -179,5 +164,64 @@
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-display);
     letter-spacing: -0.01em;
+  }
+}
+
+/* ============================================================
+ * Aj, the floating panel
+ * ============================================================
+ * On a wide screen the Aj panel is a card that floats at the right edge of
+ * the window, above the page and above a dialog's backdrop. `ChatPanel`
+ * (`@ajentify/chat`) renders it in the page's flow as `.aj-panel-chat`; the
+ * dashboard adds `.aj-float` (`aj-chat-shell.tsx`), which takes it out of the
+ * flow, and makes room for it with the padding `@/lib/aj/panel-inset`
+ * measures. The package injects its stylesheet at run time, unlayered, so
+ * these rules are unlayered too and win on specificity. */
+:root {
+  --aj-float-gap: 0.75rem;
+}
+.aj-panel-host > .aj-panel-chat.aj-float {
+  position: fixed;
+  top: var(--aj-float-gap);
+  right: var(--aj-float-gap);
+  bottom: var(--aj-float-gap);
+  height: auto;
+  z-index: var(--aj-panel-layer, 40);
+  border: 1px solid var(--aj-border);
+  border-radius: 1rem;
+  box-shadow:
+    0 24px 48px -12px rgb(0 0 0 / 0.22),
+    0 4px 12px -4px rgb(0 0 0 / 0.1);
+  animation: aj-float-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* The view clips its own content; the card itself does not, so the resize
+ * handle on its left edge stays reachable. */
+.aj-panel-chat.aj-float > .aj-view {
+  border-radius: inherit;
+}
+.aj-panel-host > .aj-panel-chat.aj-float.aj-float-leaving {
+  animation: aj-float-out 180ms ease-in forwards;
+  pointer-events: none;
+}
+@keyframes aj-float-in {
+  from {
+    opacity: 0;
+    transform: translateX(1.5rem) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes aj-float-out {
+  to {
+    opacity: 0;
+    transform: translateX(1.5rem) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aj-panel-host > .aj-panel-chat.aj-float,
+  .aj-panel-host > .aj-panel-chat.aj-float.aj-float-leaving {
+    animation: none;
   }
 }

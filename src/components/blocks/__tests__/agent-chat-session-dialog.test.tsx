@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -265,5 +266,56 @@ describe("AgentChatSessionDialog — startInCall (the builder's Voice call)", ()
 
     fireEvent.click(screen.getByRole("button", { name: /close/i }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+// `next dev` runs React StrictMode, which unmounts and remounts every effect
+// once after the first mount. SDK 0.11.0 leaves the new chat `disconnected`
+// then, and will not start a call on it; `useNewChatRepair` puts that right.
+describe("AgentChatSessionDialog — under React StrictMode (next dev)", () => {
+  it("opened from Chat: the call button works", async () => {
+    render(
+      <StrictMode>
+        <Dialog />
+      </StrictMode>
+    );
+    const call = await screen.findByRole("button", { name: "Start voice call" });
+    await waitFor(() => expect(call).toBeEnabled());
+    expect(create).not.toHaveBeenCalled();
+
+    fireEvent.click(call);
+    await onCall();
+    expect(browser.voiceSockets()).toHaveLength(1);
+  });
+
+  it("startInCall: opens straight into exactly one call", async () => {
+    render(
+      <StrictMode>
+        <Dialog startInCall />
+      </StrictMode>
+    );
+
+    await onCall();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(browser.voiceSockets()).toHaveLength(1);
+    expect(browser.chatSockets()).toHaveLength(0);
+    expect(browser.callIsLive()).toBe(true);
+  });
+
+  it("startInCall: closing the dialog still ends the call", async () => {
+    const dialog = render(
+      <StrictMode>
+        <Dialog startInCall />
+      </StrictMode>
+    );
+    await onCall();
+
+    dialog.unmount();
+
+    await waitFor(() => expect(browser.callIsLive()).toBe(false));
+    expect(browser.microphones.every((m) => m.stopped)).toBe(true);
   });
 });

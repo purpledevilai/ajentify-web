@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -432,5 +433,47 @@ describe("/app/chat with the real SDK — ?call=1", () => {
     expect(await screen.findByText("Conversation not found")).toBeInTheDocument();
     expect(browser.sockets()).toHaveLength(0);
     expect(generate).not.toHaveBeenCalled();
+  });
+});
+
+// `next dev` runs React StrictMode, which unmounts and remounts every effect
+// once after the first mount. SDK 0.11.0 leaves a new chat `disconnected`
+// then, and will not start a call on it; `useNewChatRepair` puts that right.
+describe("/app/chat with the real SDK — under React StrictMode (next dev)", () => {
+  it("a new chat is a new chat, and can take a call", async () => {
+    render(
+      <StrictMode>
+        <ChatPage />
+      </StrictMode>
+    );
+
+    const call = await callButton();
+    await waitFor(() => expect(call).toBeEnabled());
+    expect(screen.getByRole("img", { name: "New chat" })).toBeInTheDocument();
+    expect(screen.getByText("What can I help with?")).toBeInTheDocument();
+
+    fireEvent.click(call);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/app/chat/ctx_new"));
+    await waitFor(() => expect(browser.callIsLive()).toBe(true));
+    expect(contextsCreate).toHaveBeenCalledTimes(1);
+    expect(browser.voiceSockets()).toHaveLength(1);
+  });
+
+  it("?call=1 starts exactly one call", async () => {
+    nav.pathname = "/app/chat/ctx1";
+    nav.search = "call=1";
+    render(
+      <StrictMode>
+        <ChatPage contextId="ctx1" />
+      </StrictMode>
+    );
+
+    await onCall();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(browser.voiceSockets()).toHaveLength(1);
+    expect(voiceConnections()).toEqual([expect.objectContaining({ context_id: "ctx1" })]);
+    expect(router.replace).toHaveBeenCalledWith("/app/chat/ctx1");
   });
 });

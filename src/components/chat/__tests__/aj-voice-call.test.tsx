@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { StrictMode, useEffect } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useAjentifyStores, type AjentifyProxyRequest, type AjentifyStores } from "@ajentify/chat";
@@ -229,5 +229,21 @@ describe("Aj panel: voice calls", () => {
     // The conversation as the server has it, and the call button again.
     expect(await screen.findByText("It lists your agents.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start voice call" })).toBeInTheDocument();
+  });
+
+  it("works the same under React StrictMode (next dev): a call starts, and closing the panel ends it", async () => {
+    render(
+      <StrictMode>
+        <Dashboard />
+      </StrictMode>
+    );
+    await openPanelAndCall();
+    expect(browser.voiceSockets()).toHaveLength(1);
+    expect(browser.callIsLive()).toBe(true);
+
+    act(() => stores.panel.getState().setOpen(false));
+
+    await waitFor(() => expect(browser.callIsLive()).toBe(false));
+    await waitFor(() => expect(stores.voiceCall.getState().status).toBe("idle"));
   });
 });

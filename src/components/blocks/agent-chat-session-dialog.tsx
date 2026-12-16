@@ -12,6 +12,7 @@ import { contextsApi } from "@/lib/api/contexts";
 import { apiKeysApi } from "@/lib/api/api-keys";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { chatWebsocketUrl } from "@/lib/session/start-agent-session";
+import { useNewChatRepair } from "@/lib/session/use-new-chat-repair";
 import {
   ClientToolResponseDialog,
   useManualToolResponder,
@@ -32,6 +33,12 @@ export interface AgentChatSessionDialogProps {
    * and hanging up leaves a text chat on the same conversation.
    */
   startInCall?: boolean;
+}
+
+/** Development only (React StrictMode): keeps the new chat able to take a call. */
+function NewChatRepair() {
+  useNewChatRepair();
+  return null;
 }
 
 /**
@@ -139,6 +146,7 @@ export function AgentChatSessionDialog({
         className="h-[80vh] max-w-3xl overflow-hidden p-0 sm:max-w-3xl"
       >
         <AjentifyProvider config={config}>
+          <NewChatRepair />
           <ChatView
             title={agentName}
             onClose={() => onOpenChange(false)}

@@ -35,6 +35,7 @@ import { useAgentsStore } from "@/lib/stores/agents-store";
 import { ContextUsage } from "@/components/primitives/context-usage";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { chatWebsocketUrl } from "@/lib/session/start-agent-session";
+import { useNewChatRepair } from "@/lib/session/use-new-chat-repair";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
 import {
   consumeAddMessageParam,
@@ -333,6 +334,8 @@ function ChatPageInner({
   // `chat.messages`, and `chat.send` goes to the agent on the call.
   const voice = useVoiceCall();
   const { status: callStatus, available: callAvailable, start: startCall, end: endCall } = voice;
+  // Development only (React StrictMode): keeps a new chat able to take a call.
+  useNewChatRepair();
   const {
     history,
     loading: historyLoading,

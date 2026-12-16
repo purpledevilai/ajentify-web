@@ -137,6 +137,19 @@ async function onAjentifyProxyRequest(request: AjentifyProxyRequest): Promise<un
   return api.post<unknown>("/ajentify-proxy", request);
 }
 
+/**
+ * Whether Aj takes voice calls: the call button in the panel's message bar
+ * (`@ajentify/chat` voice mode). Set to `false` to take it away; nothing else
+ * needs to change. Aj's organization pays for the audio of every call.
+ *
+ * A call lives in the panel: the SDK's `ChatView` hangs up when it unmounts,
+ * and `ChatPanel` unmounts it when the panel closes (here after it has
+ * floated out, `useAjFloatPresence`) or changes between the floating card and
+ * the small-screen sheet. Moving between dashboard pages keeps the panel, and
+ * so the call; leaving the dashboard unmounts the provider, which ends it.
+ */
+export const AJ_VOICE_ENABLED = true;
+
 // --- What the list tools hand to Aj ------------------------------------------
 // The summaries of MCP connections, filesystems and phone numbers live in
 // `@/lib/aj/summaries`, shared with the tools that write. Re-exported here for
@@ -1122,6 +1135,7 @@ export function AjChatProvider({ children }: { children: React.ReactNode }) {
         websocketUrl: chatWebsocketUrl(),
         clientSideTools,
         themeBridge: "shadcn",
+        voice: { enabled: AJ_VOICE_ENABLED },
         onError: (err) => console.error("[ajentify]", err),
       }}
     >

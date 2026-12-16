@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/primitives/button";
@@ -26,10 +26,9 @@ import {
 import { getErrorCode, getErrorMessage } from "@/lib/api/errors";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
 import { useAgentsStore } from "@/lib/stores/agents-store";
-import { useModelsStore } from "@/lib/stores/models-store";
 import { phoneNumbersActions } from "@/lib/stores/phone-numbers-store";
 import { isE164, normalizePhoneInput } from "@/lib/telephony/e164";
-import { isTwilioAccountSid, realtimeAgents } from "@/lib/telephony/twilio";
+import { isTwilioAccountSid } from "@/lib/telephony/twilio";
 import { cn } from "@/lib/utils";
 import type {
   ApiPhoneNumber,
@@ -37,8 +36,8 @@ import type {
   UpdatePhoneNumberParams,
 } from "@/types/api";
 
-// Kept as exports of this module for the callers that import them from here.
-export { isTwilioAccountSid, realtimeAgents };
+// Kept as an export of this module for the callers that import it from here.
+export { isTwilioAccountSid };
 
 /**
  * What the connect form starts from when something other than the user
@@ -49,7 +48,7 @@ export interface PhoneNumberInitialValues {
   /** E.164, e.g. "+61481613228". */
   phone_number?: string | null;
   friendly_name?: string | null;
-  /** The agent to pre-select; it must be on a realtime model. */
+  /** The agent to pre-select. Any agent can answer calls. */
   agent_id?: string | null;
   twilio_account_sid?: string | null;
 }
@@ -98,7 +97,6 @@ const KNOWN_ERROR_CODES: Record<string, string> = {
   phone_number_exists: "That number is already registered.",
   phone_number_taken: "That number is already registered.",
   invalid_phone_number: "That number isn't valid E.164.",
-  agent_not_realtime: "Only agents on a realtime model can answer calls.",
 };
 
 function friendlyError(err: unknown, fallback: string): string {
@@ -211,21 +209,15 @@ function PhoneNumberForm({
   onSaved,
 }: PhoneNumberFormProps) {
   const editing = phoneNumber !== null;
+  // Every agent can answer a call (on its voice model, or the platform's
+  // default one), so the picker lists them all.
   const agents = useAgentsStore((s) => s.data);
   const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
-  const models = useModelsStore((s) => s.data);
-  const ensureModels = useModelsStore((s) => s.ensureLoaded);
 
-  // The agent picker only lists agents on a realtime model, so both lists must be
-  // loaded — a direct visit to /app/phone-numbers has neither yet.
+  // A direct visit to /app/phone-numbers has not loaded the agents yet.
   useEffect(() => {
-    if (!editing) {
-      ensureAgents().catch(() => {});
-      ensureModels().catch(() => {});
-    }
-  }, [editing, ensureAgents, ensureModels]);
-
-  const candidates = useMemo(() => realtimeAgents(agents, models), [agents, models]);
+    if (!editing) ensureAgents().catch(() => {});
+  }, [editing, ensureAgents]);
 
   // Initial values are read once: the form is remounted to start again. The
   // auth token always starts empty.
@@ -422,13 +414,13 @@ function PhoneNumberForm({
                   {(value) =>
                     value === NO_AGENT || typeof value !== "string"
                       ? "No agent yet"
-                      : (candidates.find((a) => a.agent_id === value)?.agent_name ?? value)
+                      : (agents.find((a) => a.agent_id === value)?.agent_name ?? value)
                   }
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={NO_AGENT}>No agent yet</SelectItem>
-                {candidates.map((a) => (
+                {agents.map((a) => (
                   <SelectItem key={a.agent_id} value={a.agent_id}>
                     {a.agent_name}
                   </SelectItem>
@@ -436,8 +428,8 @@ function PhoneNumberForm({
               </SelectContent>
             </Select>
             <p className="text-muted-foreground text-xs">
-              Only agents on a realtime model are listed. You can attach one later from
-              the agent builder.
+              Calls run on the agent&apos;s voice model. You can also attach an agent
+              later from the agent builder.
             </p>
           </div>
         )}

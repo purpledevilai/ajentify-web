@@ -68,7 +68,7 @@ export function twilioSetupSteps({ base }: TwilioSetupInput = {}): SetupStep[] {
     {
       title: "Call the number",
       description:
-        "Attach a realtime agent to the number, then call it. The agent answers; if the number isn't connected you'll hear a short message and the call hangs up.",
+        "Attach an agent to the number, then call it. The agent answers; if the number isn't connected you'll hear a short message and the call hangs up.",
       fields: [],
     },
   ];

@@ -72,6 +72,7 @@ import { useAuthStore } from "@/lib/stores/auth-store";
 import { useDefaultToolsStore } from "@/lib/stores/default-tools-store";
 import { useFilesystemsStore } from "@/lib/stores/filesystems-store";
 import { useMcpConnectionsStore } from "@/lib/stores/mcp-connections-store";
+import { useModelsStore } from "@/lib/stores/models-store";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
 import { useSchedulesStore } from "@/lib/stores/schedules-store";
@@ -1530,6 +1531,62 @@ describe("list_default_tools", () => {
       "Web Chat",
       "Brand New",
     ]);
+  });
+});
+
+describe("list_models", () => {
+  const row = (model: string, over: Record<string, unknown> = {}) => ({
+    model,
+    model_provider: "openai",
+    input_token_cost: 2,
+    output_token_cost: 8,
+    context_window_size: 128_000,
+    ...over,
+  });
+
+  it("says of each model whether it is a messaging or a voice model", async () => {
+    useModelsStore.setState({
+      data: [
+        row("gpt-5"),
+        row("gpt-realtime-2.1", { is_realtime: true, audio_input_token_cost: 32 }),
+        row("claude-sonnet", { model_provider: "anthropic", is_realtime: false }),
+      ],
+      loaded: true,
+    });
+
+    const result = (await handlers.list_models({}, ctx("list_models"))) as Array<
+      Record<string, unknown>
+    >;
+
+    expect(result.map((m) => [m.model, m.kind])).toEqual([
+      ["gpt-5", "messaging"],
+      ["gpt-realtime-2.1", "voice"],
+      ["claude-sonnet", "messaging"],
+    ]);
+    // The rest of each row is passed on as the API sent it.
+    expect(result[1]).toMatchObject({
+      model_provider: "openai",
+      input_token_cost: 2,
+      audio_input_token_cost: 32,
+      is_realtime: true,
+    });
+    useModelsStore.getState().reset();
+  });
+
+  it("leaves out models their provider has shut down, of either kind", async () => {
+    useModelsStore.setState({
+      data: [
+        row("gpt-5"),
+        row("gpt-3.5-turbo", { is_decommissioned: true }),
+        row("gpt-realtime", { is_realtime: true, is_decommissioned: true }),
+      ],
+      loaded: true,
+    });
+
+    const result = (await handlers.list_models({}, ctx("list_models"))) as Array<{ model: string }>;
+
+    expect(result.map((m) => m.model)).toEqual(["gpt-5"]);
+    useModelsStore.getState().reset();
   });
 });
 

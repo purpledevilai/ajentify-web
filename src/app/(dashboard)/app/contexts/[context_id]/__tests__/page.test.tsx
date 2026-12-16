@@ -7,24 +7,58 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({ context_id: "ctx1" }),
 }));
 
-vi.mock("@ajentify/chat", () => ({ useGetPageData: () => {} }));
+// The page data Aj reads, as the page registers it.
+type PageData = { data: Record<string, unknown>; actions: Record<string, unknown> };
+const page: { getData: (() => PageData) | null } = { getData: null };
+vi.mock("@ajentify/chat", () => ({
+  useGetPageData: (getter: () => PageData) => {
+    page.getData = getter;
+  },
+}));
 
 const toastError = vi.fn();
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: (...a: unknown[]) => toastError(...a) },
 }));
 
-// The voice dialog pulls in the voice SDK UI; it only mounts on demand.
+// The voice dialog pulls in the voice SDK UI; it only mounts on demand. The
+// stand-in shows what it was opened with.
 vi.mock("@/components/blocks/context-voice-session-dialog", () => ({
-  ContextVoiceSessionDialog: () => null,
+  ContextVoiceSessionDialog: (props: {
+    open: boolean;
+    contextId: string;
+    clientId: string | null;
+    agentName: string;
+  }) =>
+    props.open ? (
+      <div
+        data-testid="voice-dialog"
+        data-context-id={props.contextId}
+        data-client-id={props.clientId ?? ""}
+        data-agent-name={props.agentName}
+      />
+    ) : null,
 }));
 
 const ensureLoaded = vi.fn();
+// A models list with a voice row and a text row, and agents on each: the page
+// must not read either to decide what it offers (only to label the model).
+const stores = vi.hoisted(() => ({
+  models: [
+    { model: "gpt", model_provider: "openai" },
+    { model: "rt", model_provider: "openai", is_realtime: true },
+  ],
+  agents: [
+    { agent_id: "ag1", agent_name: "Concierge", model_id: "gpt" },
+    { agent_id: "ag_voice", agent_name: "Voice bot", model_id: "rt" },
+  ],
+}));
 vi.mock("@/lib/stores/models-store", () => ({
-  useModelsStore: (sel: (s: unknown) => unknown) => sel({ data: [], ensureLoaded }),
+  useModelsStore: (sel: (s: unknown) => unknown) => sel({ data: stores.models, ensureLoaded }),
+  useModelDefaultsStore: (sel: (s: unknown) => unknown) => sel({ defaults: null }),
 }));
 vi.mock("@/lib/stores/agents-store", () => ({
-  useAgentsStore: (sel: (s: unknown) => unknown) => sel({ data: [], ensureLoaded }),
+  useAgentsStore: (sel: (s: unknown) => unknown) => sel({ data: stores.agents, ensureLoaded }),
 }));
 
 const get = vi.fn();
@@ -51,6 +85,7 @@ function context(over: Partial<ApiContext> = {}): ApiContext {
 beforeEach(() => {
   get.mockReset();
   toastError.mockReset();
+  page.getData = null;
 });
 
 describe("ContextDetailPage refresh", () => {
@@ -86,14 +121,81 @@ describe("ContextDetailPage refresh", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("links the Chat button to the full chat page for text contexts", async () => {
+  it.each([
+    ["a text conversation", context()],
+    ["a conversation started as a voice call (voice row in model_id)", context({ agent_id: "ag_voice", model_id: "rt" })],
+    ["a conversation with no model on its row", context({ model_id: null })],
+  ])("offers both Chat and Voice call on %s", async (_label, ctx) => {
+    get.mockResolvedValueOnce(ctx);
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+
+    // Chat continues in the full chat page.
+    const chat = screen.getByRole("link", { name: "Chat" });
+    expect(chat).toHaveAttribute("href", "/app/chat/ctx1");
+    // Voice call opens on this same context.
+    const call = screen.getByRole("button", { name: "Voice call" });
+    expect(call).toBeEnabled();
+    expect(screen.queryByTestId("voice-dialog")).toBeNull();
+  });
+
+  it("opens the voice dialog on this same context, also for a text conversation", async () => {
+    get.mockResolvedValueOnce(context());
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+    expect(page.getData!().data.session_open).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice call" }));
+
+    const dialog = await screen.findByTestId("voice-dialog");
+    expect(dialog).toHaveAttribute("data-context-id", "ctx1");
+    expect(dialog).toHaveAttribute("data-client-id", "c1");
+    expect(dialog).toHaveAttribute("data-agent-name", "Concierge");
+    expect(page.getData!().data.session_open).toBe(true);
+    // Both actions stay in the header.
+    expect(screen.getByRole("link", { name: "Chat" })).toBeInTheDocument();
+  });
+
+  it("tells Aj that both are offered, and no longer names one session kind", async () => {
     get.mockResolvedValueOnce(context());
     render(<ContextDetailPage />);
     await screen.findByText("hello");
 
-    const chat = screen.getByRole("link", { name: "Chat" });
-    expect(chat).toHaveAttribute("href", "/app/chat/ctx1");
-    expect(screen.queryByRole("button", { name: "Voice call" })).toBeNull();
+    const { data } = page.getData!();
+    expect(data).not.toHaveProperty("session_kind");
+    expect(data).not.toHaveProperty("session_model_id");
+    expect(data.context).toMatchObject({ model_id: "gpt", model_kind: "messaging" });
+    const note = String(data.note);
+    expect(note).toContain("Chat opens this context in the full chat page (/app/chat/<context_id>)");
+    expect(note).toContain("Voice call opens a voice session on this same context");
+    expect(note).not.toMatch(/realtime/i);
+  });
+
+  it("labels the context's model as its messaging model", async () => {
+    get.mockResolvedValueOnce(context());
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+    expect(screen.getByText("Messaging model").nextElementSibling).toHaveTextContent("gpt");
+  });
+
+  it("labels a voice row on an older voice conversation as what it is, and still offers both", async () => {
+    get.mockResolvedValueOnce(context({ agent_id: "ag_voice", model_id: "rt" }));
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+
+    expect(screen.getByText("Voice model").nextElementSibling).toHaveTextContent("rt");
+    expect(screen.queryByText("Messaging model")).not.toBeInTheDocument();
+    expect(page.getData!().data.context).toMatchObject({ model_id: "rt", model_kind: "voice" });
+    expect(screen.getByRole("link", { name: "Chat" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Voice call" })).toBeEnabled();
+  });
+
+  it("says just 'Model' for a model the list does not have", async () => {
+    get.mockResolvedValueOnce(context({ model_id: "retired-model" }));
+    render(<ContextDetailPage />);
+    await screen.findByText("hello");
+    expect(screen.getByText("Model").nextElementSibling).toHaveTextContent("retired-model");
+    expect(page.getData!().data.context).toMatchObject({ model_kind: null });
   });
 
   it("toasts and keeps the stale view when a refresh fails", async () => {

@@ -127,8 +127,10 @@ An Agent is a conversational LLM with access to a set of tools.
 | `uses_prompt_args` | boolean | no, default `false` | When true, the prompt contains template arguments substituted per context. |
 | `prompt_arg_names` | string[] | no | Names of the arguments referenced in the prompt. |
 | `voice_id` | string | no | Voice ID for text-to-speech output. |
+| `realtime_voice` | string | no | The voice the agent speaks with on voice calls. One of `alloy`, `ash`, `ballad`, `coral`, `echo`, `sage`, `shimmer`, `verse`, `marin`, `cedar`. |
 | `initialize_tool_id` | string | no | Tool to execute when a context is initialized. Same resolution rules as `tools`. |
-| `model_id` | string | no | LLM model identifier. Defaults to the org's default. |
+| `model_id` | string | no | The messaging model: the LLM that answers text conversations. Must not be a voice model. Defaults to the platform's default text model. |
+| `voice_model_id` | string | no | The voice model: the model that runs voice calls (browser and phone). Must be a voice model (`is_realtime` in `GET /models`). Defaults to the platform's default voice model, so every agent can do both text and voice. |
 
 Plus file-reference helper:
 

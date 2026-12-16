@@ -17,7 +17,7 @@ vi.mock("@/lib/hooks/use-media-query", () => ({ useIsMobile: () => false }));
 // Agents + models come from the real list stores, seeded below.
 import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useModelsStore } from "@/lib/stores/models-store";
-import { PhoneNumberDialog, isTwilioAccountSid, realtimeAgents } from "../phone-number-dialog";
+import { PhoneNumberDialog, isTwilioAccountSid } from "../phone-number-dialog";
 
 const SID = "AC" + "0123456789abcdef".repeat(2);
 
@@ -72,15 +72,17 @@ beforeEach(() => {
     loaded: true,
   });
   useAgentsStore.setState({
-    data: [agent(), agent({ agent_id: "ag2", agent_name: "Texty", model_id: "gpt-4o" })],
+    data: [
+      // On a voice row in `model_id`, as agents were before `voice_model_id`.
+      agent(),
+      // On a text model, with no voice model of its own.
+      agent({ agent_id: "ag2", agent_name: "Texty", model_id: "gpt-4o" }),
+      // With both models.
+      agent({ agent_id: "ag3", agent_name: "Duo", model_id: "gpt-4o", voice_model_id: "gpt-realtime" }),
+      // With no model at all: the platform defaults answer.
+      agent({ agent_id: "ag4", agent_name: "Bare", model_id: null }),
+    ],
     loaded: true,
-  });
-});
-
-describe("realtimeAgents", () => {
-  it("keeps only agents whose model is realtime", () => {
-    const out = realtimeAgents(useAgentsStore.getState().data, useModelsStore.getState().data);
-    expect(out.map((a) => a.agent_id)).toEqual(["ag1"]);
   });
 });
 
@@ -155,7 +157,7 @@ describe("PhoneNumberDialog", () => {
     expect(create.mock.calls[0][0]).toMatchObject({ twilio_account_sid: SID });
   });
 
-  it("create: only realtime agents are offered and the pick is sent as agent_id", async () => {
+  it("create: every agent is offered, whatever its models, and the pick is sent as agent_id", async () => {
     render(<PhoneNumberDialog open onOpenChange={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("Phone number"), { target: { value: "+61400000000" } });
     fireEvent.change(screen.getByLabelText("Twilio Auth Token"), { target: { value: "tok" } });
@@ -163,21 +165,52 @@ describe("PhoneNumberDialog", () => {
     const trigger = screen.getByRole("combobox", { name: "Answering agent" });
     expect(trigger).toHaveTextContent("No agent yet");
     fireEvent.click(trigger);
-    expect(await screen.findByRole("option", { name: "Ariel" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "Texty" })).not.toBeInTheDocument();
+    await screen.findByRole("option", { name: "Ariel" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "No agent yet",
+      "Ariel",
+      "Texty",
+      "Duo",
+      "Bare",
+    ]);
+    expect(screen.queryByText(/realtime/i)).not.toBeInTheDocument();
+    // The agent on a text model, which the dialog used to leave out.
     // base-ui only commits a click on the highlighted option; hover first.
-    const option = screen.getByRole("option", { name: "Ariel" });
+    const option = screen.getByRole("option", { name: "Texty" });
     fireEvent.mouseMove(option);
     fireEvent.click(option);
-    await waitFor(() => expect(trigger).toHaveTextContent("Ariel"));
+    await waitFor(() => expect(trigger).toHaveTextContent("Texty"));
 
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(create.mock.calls[0][0]).toMatchObject({
-      agent_id: "ag1",
+      agent_id: "ag2",
       friendly_name: null,
       twilio_auth_token: "tok",
     });
+  });
+
+  it("create: lists the agents without the models list (a direct visit has not loaded it)", async () => {
+    useModelsStore.getState().reset();
+    render(<PhoneNumberDialog open onOpenChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("combobox", { name: "Answering agent" }));
+    expect(await screen.findByRole("option", { name: "Ariel" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Texty" })).toBeInTheDocument();
+  });
+
+  it("create: shows an agent_not_realtime refusal from an older API with the server's own words", async () => {
+    // The code is gone from the current API; the dialog no longer has copy
+    // for it and falls back to the message the server sent.
+    create.mockRejectedValueOnce({
+      status: 400,
+      body: { code: "agent_not_realtime", error: "Agent ag2 is not on a realtime model" },
+    });
+    render(<PhoneNumberDialog open onOpenChange={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Phone number"), { target: { value: "+61400000000" } });
+    fireEvent.change(screen.getByLabelText("Twilio Auth Token"), { target: { value: "tok" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Agent ag2 is not on a realtime model")).toBeInTheDocument();
+    expect(screen.queryByText(/Only agents on a realtime model/)).not.toBeInTheDocument();
   });
 
   it("create: surfaces a 409 as 'already registered' and maps phone_number_taken", async () => {

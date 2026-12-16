@@ -67,7 +67,7 @@ describe("AgentPhoneNumberSection", () => {
       number({ phone_number_id: "pn2", phone_number: "+14155551234", agent_id: "ag2" }),
       number({ phone_number_id: "pn3", phone_number: "+61400000000", ownership: "ajentify" }),
     ]);
-    render(<AgentPhoneNumberSection agentId="ag1" realtime />);
+    render(<AgentPhoneNumberSection agentId="ag1" />);
 
     expect(screen.getByText("Phone number")).toBeInTheDocument();
     const row = within(screen.getByTestId("phone-row-pn1"));
@@ -83,20 +83,39 @@ describe("AgentPhoneNumberSection", () => {
     expect(screen.getByRole("combobox", { name: "Number to attach" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Attach number/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Buy a number/ })).toBeDisabled();
-    expect(screen.queryByTestId("phone-realtime-hint")).not.toBeInTheDocument();
   });
 
-  it("shows the realtime hint and disables attaching when the model is not realtime", () => {
+  it("takes no model into account: any agent can attach a number, with no hint about models", async () => {
+    // The section is given the agent's id and nothing about its models: an
+    // agent on a text model, a voice model or no model at all gets the same
+    // section, and calls run on its voice model or the platform default.
     seed([number()]);
-    render(<AgentPhoneNumberSection agentId="ag1" realtime={false} />);
-    expect(screen.getByTestId("phone-realtime-hint")).toHaveTextContent(/realtime model/);
-    expect(screen.getByRole("combobox", { name: "Number to attach" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /Attach number/ })).toBeDisabled();
+    attach.mockImplementation(async (id: string, agentId: string) =>
+      number({ phone_number_id: id, agent_id: agentId })
+    );
+    render(<AgentPhoneNumberSection agentId="ag_text_only" />);
+
+    expect(screen.queryByTestId("phone-realtime-hint")).not.toBeInTheDocument();
+    expect(screen.queryByText(/realtime/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Calls use the agent's voice model and voice\./)
+    ).toBeInTheDocument();
+
+    const picker = screen.getByRole("combobox", { name: "Number to attach" });
+    expect(picker).toBeEnabled();
+    fireEvent.click(picker);
+    const option = await screen.findByRole("option", { name: "+61400000000" });
+    fireEvent.mouseMove(option);
+    fireEvent.click(option);
+    const attachButton = screen.getByRole("button", { name: /Attach number/ });
+    await waitFor(() => expect(attachButton).toBeEnabled());
+    fireEvent.click(attachButton);
+    await waitFor(() => expect(attach).toHaveBeenCalledWith("pn1", "ag_text_only"));
   });
 
   it("links to the org page when there are no numbers at all", () => {
     seed([]);
-    render(<AgentPhoneNumberSection agentId="ag1" realtime />);
+    render(<AgentPhoneNumberSection agentId="ag1" />);
     expect(screen.getByRole("link", { name: "Connect your own Twilio number" })).toHaveAttribute(
       "href",
       "/app/phone-numbers"
@@ -110,7 +129,7 @@ describe("AgentPhoneNumberSection", () => {
       usePhoneNumbersStore.getState().upsert(n);
       return n;
     });
-    render(<AgentPhoneNumberSection agentId="ag1" realtime />);
+    render(<AgentPhoneNumberSection agentId="ag1" />);
 
     fireEvent.click(screen.getByRole("combobox", { name: "Number to attach" }));
     // base-ui only commits a click on the highlighted option; hover first.
@@ -132,7 +151,7 @@ describe("AgentPhoneNumberSection", () => {
   it("detaches via phoneNumbersActions.detach and toasts on failure", async () => {
     seed([number({ agent_id: "ag1" })]);
     detach.mockRejectedValueOnce({ status: 500, body: { error: "boom" } });
-    render(<AgentPhoneNumberSection agentId="ag1" realtime />);
+    render(<AgentPhoneNumberSection agentId="ag1" />);
 
     fireEvent.click(screen.getByRole("button", { name: /Detach/ }));
     await waitFor(() => expect(detach).toHaveBeenCalledWith("pn1"));

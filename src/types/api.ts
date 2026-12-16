@@ -100,6 +100,11 @@ export interface ApiLLMModel {
   context_window_size: number;
   order?: number | null;
   use_responses_api?: boolean;
+  /**
+   * A voice model (OpenAI Realtime API): selectable as an agent's
+   * `voice_model_id`, never as its `model_id`. Read it through `isVoiceModel`
+   * in `@/lib/models`.
+   */
   is_realtime?: boolean;
   is_transcription?: boolean;
   /**
@@ -173,7 +178,15 @@ export interface ApiAgent {
   voice_id?: string | null;
   realtime_voice?: string | null;
   initialize_tool_id?: string | null;
+  /** The messaging (text) model. Empty means the platform default text model. */
   model_id?: string | null;
+  /**
+   * The model voice calls run on (a models row with `is_realtime`). Empty
+   * means the platform default voice model. An agent saved before this field
+   * existed may still have its voice row in `model_id`: read both through
+   * `resolveAgentModels` in `@/lib/models`.
+   */
+  voice_model_id?: string | null;
   stage_id?: string | null;
   logical_name?: string | null;
   created_at: number;
@@ -194,7 +207,10 @@ export interface CreateAgentParams {
   voice_id?: string | null;
   realtime_voice?: string | null;
   initialize_tool_id?: string | null;
+  /** The messaging (text) model; the API refuses a voice model here. */
   model_id?: string | null;
+  /** The voice model; null (on update) goes back to the platform default. */
+  voice_model_id?: string | null;
 }
 
 export type UpdateAgentParams = Partial<Omit<CreateAgentParams, "org_id">>;
@@ -245,8 +261,18 @@ export interface GetToolsResponse {
 export interface GetParameterDefinitionsResponse {
   parameter_definitions: ApiParameterDefinition[];
 }
+/** The models the platform uses for an agent that names none. */
+export interface ApiModelDefaults {
+  /** Default messaging (text) model. */
+  model_id: string;
+  /** Default voice model. */
+  voice_model_id: string;
+}
+
 export interface GetModelsResponse {
   models: ApiLLMModel[];
+  /** Absent on an API that predates `voice_model_id`. */
+  defaults?: ApiModelDefaults | null;
 }
 
 /**
@@ -480,7 +506,7 @@ export interface ApiPhoneNumber {
   phone_number: string;
   provider: PhoneNumberProvider;
   ownership: PhoneNumberOwnership;
-  /** Realtime agent that answers calls to this number; null = unattached. */
+  /** The agent that answers calls to this number; null = unattached. */
   agent_id: string | null;
   friendly_name: string | null;
   twilio_account_sid: string | null;
@@ -839,6 +865,7 @@ export interface ManifestAgent {
   realtime_voice?: string | null;
   initialize_tool_id?: string | null;
   model_id?: string | null;
+  voice_model_id?: string | null;
 }
 
 export interface Manifest {

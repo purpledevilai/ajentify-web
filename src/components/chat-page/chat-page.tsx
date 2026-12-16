@@ -77,6 +77,8 @@ export function ChatPage({ contextId }: ChatPageProps) {
   const agentsLoading = useAgentsStore((s) => s.loading);
   const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
   const models = useModelsStore((s) => s.data);
+  // The agents list no longer waits for the models it is filtered by.
+  const modelsPending = useModelsStore((s) => s.loading && !s.loaded);
 
   useEffect(() => {
     void ensureAgents();
@@ -84,9 +86,10 @@ export function ChatPage({ contextId }: ChatPageProps) {
 
   // Chat-capable agents: drop realtime (voice-only) models.
   const chatAgents = useMemo(() => {
+    if (modelsPending) return [];
     const realtime = new Set(models.filter((m) => m.is_realtime).map((m) => m.model));
     return agents.filter((a) => !a.model_id || !realtime.has(a.model_id));
-  }, [agents, models]);
+  }, [agents, models, modelsPending]);
 
   // The user's explicit pick (or the remembered one); resolved against the
   // available list so a stale/foreign id falls back to the first agent.
@@ -185,7 +188,7 @@ export function ChatPage({ contextId }: ChatPageProps) {
           routeContextId={contextId}
           preflightRef={preflightRef}
           agents={chatAgents}
-          agentsLoading={agentsLoading && !agentsLoaded}
+          agentsLoading={(agentsLoading && !agentsLoaded) || modelsPending}
           agentsLoaded={agentsLoaded}
           selectedAgentId={selectedAgentId}
           onSelectAgent={selectAgent}

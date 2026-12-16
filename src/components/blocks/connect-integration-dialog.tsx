@@ -17,6 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { IntegrationLogo } from "@/components/blocks/integration-logo";
 import { integrationsApi } from "@/lib/api/integrations";
 import { getErrorMessage } from "@/lib/api/errors";
+import { rememberAjConversation } from "@/lib/aj/resume";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { useIntegrationTypesStore } from "@/lib/stores/integrations-store";
 import {
@@ -190,7 +191,9 @@ function ConnectForm({
         access,
         org_id: orgId ?? undefined,
       });
-      // Leaves the app; `submitting` stays on until the page unloads.
+      // Leaves the app; `submitting` stays on until the page unloads. The
+      // conversation with Aj is put back when the provider returns.
+      rememberAjConversation();
       window.location.assign(auth_url);
     } catch (err) {
       setError(getErrorMessage(err, "Could not start the connection"));

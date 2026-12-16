@@ -1,5 +1,6 @@
 import { randomString, sha256Base64Url } from "@/lib/auth/pkce";
 import { mcpConnectionsApi } from "@/lib/api/mcp-connections";
+import { rememberAjConversation } from "@/lib/aj/resume";
 import type {
   DiscoverMcpResponse,
   ListMcpToolsParams,
@@ -121,5 +122,7 @@ export async function startMcpOAuth(params: {
       url.searchParams.set(key, String(value));
     }
   }
+  // The conversation with Aj is put back when the server returns the browser.
+  rememberAjConversation();
   window.location.href = url.toString();
 }

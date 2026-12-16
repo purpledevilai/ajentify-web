@@ -45,6 +45,7 @@ function McpConnectionBuilder() {
   const params = useParams<{ mcp_connection_id: string }>();
   const searchParams = useSearchParams();
   const justConnected = searchParams.get("connected") === "1";
+  const justReconnected = searchParams.get("reconnected") === "1";
   const connectionId = params.mcp_connection_id;
 
   const getById = useMcpConnectionsStore((s) => s.getById);
@@ -215,7 +216,14 @@ function McpConnectionBuilder() {
         refreshTools(connection);
         return;
       }
-      await startMcpOAuth({ name: connection.name, mcpUrl: connection.mcp_url, discovery });
+      // With the id, the sign-in renews this connection instead of saving a
+      // second one beside it.
+      await startMcpOAuth({
+        name: connection.name,
+        mcpUrl: connection.mcp_url,
+        discovery,
+        mcpConnectionId: connection.mcp_connection_id,
+      });
     } catch (err: unknown) {
       setToolsError(getErrorMessage(err, "Could not start re-authorization"));
     }
@@ -260,7 +268,7 @@ function McpConnectionBuilder() {
                 }
               : null,
             note:
-              "One MCP connection. mcp_connection is what is saved; tools is what its server offers, each with whether its switch is on (selected), and saved_selected is the saved selection. When tools_from is saved_selection the server's list could not be read and only the saved tools are shown. To change which tools the connection exposes to agents, call the organization-wide tool set_mcp_connection_tools with the complete list of names: it saves immediately and this page shows the result. list_mcp_server_tools returns every tool when the list here is truncated. has_unsaved_changes is true when the user changed the name, the URL or a switch without clicking Save; set_mcp_connection_tools replaces unsaved switches, so tell the user first. Renaming, changing the URL and Save are the user's. When needs_reauth is true the user clicks Reconnect on this page and signs in at the server; that sign-in can save a new connection, so check list_mcp_connections afterwards. Deleting is the user's decision: delete_mcp_connection opens the confirmation dialog and nothing is deleted until the user clicks Delete.",
+              "One MCP connection. mcp_connection is what is saved; tools is what its server offers, each with whether its switch is on (selected), and saved_selected is the saved selection. When tools_from is saved_selection the server's list could not be read and only the saved tools are shown. To change which tools the connection exposes to agents, call the organization-wide tool set_mcp_connection_tools with the complete list of names: it saves immediately and this page shows the result. list_mcp_server_tools returns every tool when the list here is truncated. has_unsaved_changes is true when the user changed the name, the URL or a switch without clicking Save; set_mcp_connection_tools replaces unsaved switches, so tell the user first. Renaming, changing the URL and Save are the user's. When needs_reauth is true the user clicks Reconnect on this page and signs in at the server; the sign-in renews this same connection, with its id, its selected tools and its agents unchanged. Deleting is the user's decision: delete_mcp_connection opens the confirmation dialog and nothing is deleted until the user clicks Delete.",
           }
         : {
             page: "mcp_connection",
@@ -398,6 +406,11 @@ function McpConnectionBuilder() {
       {justConnected && (
         <p className="text-sm text-emerald-600 dark:text-emerald-400">
           Authorized successfully. Choose the tools to expose, then Save.
+        </p>
+      )}
+      {justReconnected && (
+        <p className="text-sm text-emerald-600 dark:text-emerald-400">
+          Reconnected. The selected tools and the agents using this connection are unchanged.
         </p>
       )}
       {saveError && <p className="text-destructive text-sm">{saveError}</p>}

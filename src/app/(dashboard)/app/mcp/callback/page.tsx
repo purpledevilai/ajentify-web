@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { mcpConnectionsApi } from "@/lib/api/mcp-connections";
 import { mcpConnectionsActions } from "@/lib/stores/mcp-connections-store";
@@ -44,6 +45,21 @@ function McpCallback() {
         if (!tokens.access_token) {
           throw new Error("Token exchange did not return an access token");
         }
+        if (pkce.mcpConnectionId) {
+          // An existing connection signed in again: store the new tokens on
+          // it. Its id, its selected tools and the agents it is attached to
+          // stay as they are.
+          const renewed = await mcpConnectionsActions.update(pkce.mcpConnectionId, {
+            requires_auth: true,
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token ?? null,
+            token_endpoint: pkce.tokenEndpoint,
+            client_id: pkce.clientId,
+            issuer: pkce.issuer,
+          });
+          router.replace(`/app/mcp-connections/${renewed.mcp_connection_id}?reconnected=1`);
+          return;
+        }
         // Persist the connection now (with tokens, no tools selected yet) so the
         // builder can load it, fetch the live tool list, and let the user pick.
         const created = await mcpConnectionsActions.create({
@@ -70,12 +86,9 @@ function McpCallback() {
         <>
           <h1 className="text-lg font-semibold">Connection failed</h1>
           <p className="text-destructive text-sm">{error}</p>
-          <a
-            href="/app/mcp-connections"
-            className="text-foreground text-sm underline"
-          >
+          <Link href="/app/mcp-connections" className="text-foreground text-sm underline">
             Back to MCP connections
-          </a>
+          </Link>
         </>
       ) : (
         <p className="text-muted-foreground">Completing MCP authorization…</p>

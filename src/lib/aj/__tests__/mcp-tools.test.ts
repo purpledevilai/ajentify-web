@@ -407,7 +407,10 @@ describe("list_mcp_server_tools", () => {
     const note = (result as { note: string }).note;
     expect(note).toContain("/app/mcp-connections/m_tracker");
     expect(note).toContain("Reconnect");
-    expect(note).toContain("list_mcp_connections");
+    // The sign-in renews the connection in place: nothing new to go and find.
+    expect(note).toContain("renews this same connection");
+    expect(note).toContain("list_mcp_server_tools");
+    expect(note).not.toMatch(/new mcp_connection_id|list_mcp_connections/);
     expectNoSecret(result);
   });
 

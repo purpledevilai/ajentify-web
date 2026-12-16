@@ -35,9 +35,10 @@ vi.mock("sonner", () => ({
 // The page asks the MCP server for its live tool list; empty unless a test says otherwise.
 const listServerTools = vi.fn();
 const startOAuth = vi.fn();
+const discover = vi.fn();
 vi.mock("@/lib/mcp/connect", () => ({
   listMcpTools: (...a: unknown[]) => listServerTools(...a),
-  discoverMcp: vi.fn(),
+  discoverMcp: (...a: unknown[]) => discover(...a),
   startMcpOAuth: (...a: unknown[]) => startOAuth(...a),
 }));
 
@@ -138,6 +139,7 @@ beforeEach(() => {
     listAgents,
     listServerTools,
     startOAuth,
+    discover,
   ]) {
     m.mockReset();
   }
@@ -330,6 +332,37 @@ describe("/app/mcp-connections/[id] — what Aj sees and can do", () => {
     // Signing in again is the user's click: no action starts it.
     expect(Object.keys(getPageData!().actions)).toEqual(["delete_mcp_connection"]);
     expect(startOAuth).not.toHaveBeenCalled();
+  });
+
+  it("Reconnect signs this connection in again, so the callback renews it instead of saving another", async () => {
+    listConnections.mockResolvedValue({ mcp_connections: [SIGNED_IN] });
+    listServerTools.mockResolvedValue({ tools: [], needs_reauth: true });
+    const discovery = { requires_auth: true, authorization_endpoint: "https://auth.example.com/authorize" };
+    discover.mockResolvedValue(discovery);
+    await renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+
+    await waitFor(() => expect(startOAuth).toHaveBeenCalledTimes(1));
+    expect(discover).toHaveBeenCalledWith(SIGNED_IN.mcp_url);
+    expect(startOAuth).toHaveBeenCalledWith({
+      name: SIGNED_IN.name,
+      mcpUrl: SIGNED_IN.mcp_url,
+      discovery,
+      // Without the id the sign-in used to create a second connection.
+      mcpConnectionId: SIGNED_IN.mcp_connection_id,
+    });
+  });
+
+  it("tells Aj that a reconnect keeps the connection, its tools and its agents", async () => {
+    listConnections.mockResolvedValue({ mcp_connections: [SIGNED_IN] });
+    listServerTools.mockResolvedValue({ tools: [], needs_reauth: true });
+    await renderPage();
+    await screen.findByRole("button", { name: "Reconnect" });
+
+    const note = pageState().note as string;
+    expect(note).toContain("the sign-in renews this same connection");
+    expect(note).not.toMatch(/save a new connection|new mcp_connection_id/);
   });
 
   it("keeps the URL's key out of an error it passes on", async () => {

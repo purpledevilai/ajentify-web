@@ -231,7 +231,7 @@ async function readServerTools(connection: ApiMcpConnection): Promise<{
 }
 
 function reconnectSentence(connection: ApiMcpConnection): string {
-  return `The user reconnects on the connection's page, ${mcpConnectionPath(connection.mcp_connection_id)} (the Reconnect button), which sends them to sign in at the server again. Afterwards call list_mcp_connections to find the connection the sign-in saved: it can have a new mcp_connection_id and no tools selected.`;
+  return `The user reconnects on the connection's page, ${mcpConnectionPath(connection.mcp_connection_id)} (the Reconnect button), which sends them to sign in at the server again. The sign-in renews this same connection: its mcp_connection_id, its selected tools and the agents it is attached to stay as they are. Afterwards call list_mcp_server_tools again to read the server's list.`;
 }
 
 /** What a hand-made change to a stage's connection is worth; null when no stage owns it. */

@@ -16,6 +16,8 @@ export const useAgentsStore = createListStore<ApiAgent, "agent_id">({
     const orgId = useOrgStore.getState().activeOrgId ?? undefined;
     return (await agentsApi.list(orgId)).agents;
   },
+  // Requested alongside the agents, not before them (see `dependencies` in
+  // store-factory.ts): an agent row names its tools and its model.
   dependencies: [
     { ensureLoaded: () => useToolsStore.getState().ensureLoaded() },
     { ensureLoaded: () => useModelsStore.getState().ensureLoaded() },

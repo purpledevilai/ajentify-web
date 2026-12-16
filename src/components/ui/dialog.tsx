@@ -12,14 +12,16 @@ import {
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
-// Dialogs and the docked Aj panel
+// Dialogs and the Aj panel
 //
 // The user reads in the Aj panel what to type into the dialog Aj opened, so
-// while the panel is docked a dialog stays out of its way: the backdrop is
-// cut out over the panel, the popup is centred in what is left of the
-// viewport, and the panel stays usable. `@/lib/aj/panel-inset` says when that
-// applies and where the panel is. With the panel closed, on a small screen
-// and outside the dashboard every part below renders as it always did.
+// while the panel is open a dialog stays out of its way. The panel is a
+// floating card above the backdrop (`.aj-float` in `globals.css`): the
+// backdrop dims the whole dashboard as always, the popup is centred in what
+// is left of the viewport beside the card, and the card stays bright and
+// usable. `@/lib/aj/panel-inset` says when that applies and where the panel
+// is. With the panel closed, on a small screen and outside the dashboard
+// every part below renders as it always did.
 
 type DialogOpenChange = NonNullable<DialogPrimitive.Root.Props["onOpenChange"]>
 type DialogOpenChangeDetails = Parameters<DialogOpenChange>[1]
@@ -140,7 +142,6 @@ function DialogOverlay({
       forceRender={nestedBesideAj}
       className={cn(
         "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
-        besideAj && "clip-beside-aj-panel",
         nestedBesideAj &&
           "bg-transparent supports-backdrop-filter:backdrop-blur-none",
         className

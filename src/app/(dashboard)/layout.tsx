@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useRequireAuth } from "@/lib/auth/use-require-auth";
 import { AjChatProvider, AjChatPanel } from "@/components/chat/aj-chat-shell";
 import { AjPanelInset } from "@/components/chat/aj-panel-inset";
-import { useDialogCoversPage } from "@/lib/aj/panel-inset";
+import { AJ_PANEL_ROOM_VAR, useDialogCoversPage } from "@/lib/aj/panel-inset";
 import { cn } from "@/lib/utils";
 
 /**
@@ -69,13 +69,18 @@ export default function DashboardLayout({
     // The `AjentifyProvider` wraps the entire dashboard column so the
     // TopBar's `<AjChatToggle />` and the docked `<AjChatPanel />` share
     // the same chat state via `useChatPanel()`.
-    // A dialog that opens while Aj is docked stays beside the panel
+    // Aj floats at the right edge of the window and the dashboard moves over
+    // for it. A dialog that opens meanwhile stays beside the panel
     // (`ui/dialog.tsx`), and the user can go back and forth between the two.
     // Everything its backdrop covers is `inert` meanwhile, so the keyboard
     // cannot leave the panel for the page underneath: the sidebar and the top
     // bar through `contents` wrappers, which add no box to the layout.
     <AjChatProvider>
-      <div className="flex h-screen overflow-hidden">
+      <div
+        className="flex h-screen overflow-hidden transition-[padding] duration-200 ease-out motion-reduce:transition-none"
+        // Room for Aj, which floats at the right edge of the window.
+        style={{ paddingRight: `var(${AJ_PANEL_ROOM_VAR}, 0px)` }}
+      >
         <div className="contents" inert={dialogCoversPage}>
           <SidebarNav className="hidden md:flex" />
         </div>

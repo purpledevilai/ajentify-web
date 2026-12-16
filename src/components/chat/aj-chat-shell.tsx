@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AjentifyProvider,
   defineClientSideTools,
+  useChatPanel,
   type AjentifyProxyRequest,
   type HistoryContext,
   type ToolHandlers,
@@ -49,6 +50,8 @@ import {
   type PhoneNumberSummary,
 } from "@/lib/aj/summaries";
 import type { AjToolDeps } from "@/lib/aj/tool-result";
+import { AJ_FLOAT_CLASS, useAjFloatPresence } from "@/lib/aj/float-presence";
+import { AJ_FLOAT_LEAVING_CLASS } from "@/lib/aj/panel-inset";
 import { createFilesystemToolHandlers, type FilesystemTools } from "@/lib/aj/filesystem-tools";
 import { createMcpToolHandlers, type McpTools } from "@/lib/aj/mcp-tools";
 import { createIntegrationToolHandlers, type IntegrationTools } from "@/lib/aj/integration-tools";
@@ -1090,7 +1093,7 @@ export function createAjToolHandlers(deps: AjToolDeps): ToolHandlers<AjTools> {
  * ```tsx
  * <AjChatProvider>
  *   <TopBar />        // contains <AjChatToggle />
- *   <AjChatPanel>     // docked ChatPanel
+ *   <AjChatPanel>     // the floating ChatPanel
  *     <main>{children}</main>
  *   </AjChatPanel>
  * </AjChatProvider>
@@ -1127,16 +1130,27 @@ export function AjChatProvider({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * Inline docked ChatPanel. Must be a descendant of `<AjChatProvider />`.
- * The `flex-1 min-h-0` keeps the panel filling the dashboard column
- * between the TopBar and the bottom of the viewport.
+ * The Aj panel. Must be a descendant of `<AjChatProvider />`. On a wide
+ * screen it is a floating card at the right edge of the window (`.aj-float`
+ * in `globals.css`) that floats in and out; the dashboard makes room for it
+ * (`@/lib/aj/panel-inset`). On a small screen it is the SDK's sheet.
+ *
+ * `ChatPanel` removes its panel the moment it is closed, so it is run
+ * controlled here: `useAjFloatPresence` keeps it open while it floats out.
  */
 export function AjChatPanel({ children }: { children: React.ReactNode }) {
+  const { open, setOpen } = useChatPanel();
+  const { present, leaving } = useAjFloatPresence(open);
   return (
     <ChatPanel
+      open={present}
+      onOpenChange={setOpen}
       desktopVariant="inline"
       title="Aj"
-      classNames={{ root: "flex-1 min-h-0" }}
+      classNames={{
+        root: "flex-1 min-h-0",
+        panel: leaving ? `${AJ_FLOAT_CLASS} ${AJ_FLOAT_LEAVING_CLASS}` : AJ_FLOAT_CLASS,
+      }}
       // How full Aj's context is. Not the cost: Aj runs on Ajentify's account.
       usage={{ percentage: true }}
     >

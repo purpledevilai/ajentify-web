@@ -19,11 +19,11 @@ import {
 
 /** The Aj panel is docked and 420px wide, under a 56px top bar. */
 function dockPanel() {
-  act(() => useAjPanelInsetStore.setState({ inset: 420, top: 56 }));
+  act(() => useAjPanelInsetStore.setState({ room: 432, inset: 432 }));
 }
 
 function closePanel() {
-  act(() => useAjPanelInsetStore.setState({ inset: 0, top: 0 }));
+  act(() => useAjPanelInsetStore.setState({ room: 0, inset: 0 }));
 }
 
 /** A stand-in for the panel `ChatPanel` renders: the element dialogs look for. */
@@ -91,7 +91,7 @@ async function expectClosed() {
 }
 
 beforeEach(() => {
-  useAjPanelInsetStore.setState({ inset: 0, top: 0, dialogsBesidePanel: 0 });
+  useAjPanelInsetStore.setState({ room: 0, inset: 0, dialogsBesidePanel: 0 });
 });
 
 afterEach(() => {
@@ -105,7 +105,6 @@ describe("Dialog — the Aj panel is not docked", () => {
     expect(dialog()).toBeInTheDocument();
     expect(viewportWideBackdrop()).not.toBeNull();
     expect(overlays()).toHaveLength(1);
-    expect(overlays()[0]).not.toHaveClass("clip-beside-aj-panel");
     // No box of its own: the popup is placed in the viewport.
     expect(area().className).toBe("contents");
     expect(screen.getByRole("dialog")).not.toHaveClass("pointer-events-auto");
@@ -140,13 +139,17 @@ describe("Dialog — the Aj panel is not docked", () => {
 });
 
 describe("Dialog — the Aj panel is docked", () => {
-  it("leaves the panel free: no viewport-wide backdrop, the visible one cut out, the popup placed left of the panel", () => {
+  it("leaves the panel free: the page is dimmed whole under the floating panel, and the popup is placed left of it", () => {
     dockPanel();
     render(<Harness />);
 
     expect(dialog()).toBeInTheDocument();
+    // Base UI's invisible backdrop would take the panel's clicks; ours only
+    // dims. It covers the whole viewport and is not cut out around the panel:
+    // the panel floats above it (`.aj-float`, `--aj-panel-layer`).
     expect(viewportWideBackdrop()).toBeNull();
-    expect(overlays()[0]).toHaveClass("clip-beside-aj-panel");
+    expect(overlays()[0]).toHaveClass("fixed", "inset-0", "z-50", "bg-black/10");
+    expect(overlays()[0].className).not.toMatch(/clip/);
     expect(area()).toHaveClass("fixed", "left-4", "contain-layout", "pointer-events-none");
     expect(area().className).toContain("right-[calc(var(--aj-panel-inset,0px)+1rem)]");
     expect(screen.getByRole("dialog")).toHaveClass("pointer-events-auto");
@@ -158,12 +161,10 @@ describe("Dialog — the Aj panel is docked", () => {
 
     dockPanel();
     expect(viewportWideBackdrop()).toBeNull();
-    expect(overlays()[0]).toHaveClass("clip-beside-aj-panel");
     expect(area()).toHaveClass("fixed");
 
     closePanel();
     expect(viewportWideBackdrop()).not.toBeNull();
-    expect(overlays()[0]).not.toHaveClass("clip-beside-aj-panel");
     expect(area().className).toBe("contents");
     expect(dialog()).toBeInTheDocument();
   });
@@ -283,7 +284,6 @@ describe("Dialog — a caller sets `modal` itself", () => {
     render(<Harness modal />);
 
     expect(viewportWideBackdrop()).not.toBeNull();
-    expect(overlays()[0]).not.toHaveClass("clip-beside-aj-panel");
     expect(area().className).toBe("contents");
   });
 
@@ -363,14 +363,14 @@ describe("Dialog — a dialog inside a dialog", () => {
     expect(overlays()).toHaveLength(1);
   });
 
-  it("beside the docked panel the inner dialog gets a clear backdrop, cut out like the outer one", () => {
+  it("beside the panel the inner dialog gets a clear backdrop of its own", () => {
     dockPanel();
     render(<Nested onOuterChange={vi.fn()} />);
 
     expect(overlays()).toHaveLength(2);
     const [outerOverlay, innerOverlay] = overlays();
-    expect(outerOverlay).toHaveClass("bg-black/10", "clip-beside-aj-panel");
-    expect(innerOverlay).toHaveClass("bg-transparent", "clip-beside-aj-panel");
+    expect(outerOverlay).toHaveClass("bg-black/10");
+    expect(innerOverlay).toHaveClass("bg-transparent");
     expect(innerOverlay).not.toHaveClass("bg-black/10");
     expect(viewportWideBackdrop()).toBeNull();
   });

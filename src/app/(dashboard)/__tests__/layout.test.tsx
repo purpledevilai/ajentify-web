@@ -37,7 +37,7 @@ import DashboardLayout from "../layout";
 const inertAncestor = (el: HTMLElement) => el.closest("[inert]");
 
 beforeEach(() => {
-  useAjPanelInsetStore.setState({ inset: 0, top: 0, dialogsBesidePanel: 0 });
+  useAjPanelInsetStore.setState({ room: 0, inset: 0, dialogsBesidePanel: 0 });
 });
 
 describe("DashboardLayout — what a dialog beside the Aj panel covers", () => {
@@ -62,7 +62,7 @@ describe("DashboardLayout — what a dialog beside the Aj panel covers", () => {
     expect(document.querySelector("[inert]")).toBeNull();
 
     // Docked, no dialog.
-    act(() => useAjPanelInsetStore.setState({ inset: 420, top: 56 }));
+    act(() => useAjPanelInsetStore.setState({ room: 432, inset: 432 }));
     expect(document.querySelector("[inert]")).toBeNull();
   });
 
@@ -72,7 +72,7 @@ describe("DashboardLayout — what a dialog beside the Aj panel covers", () => {
         <p>page</p>
       </DashboardLayout>,
     );
-    act(() => useAjPanelInsetStore.setState({ inset: 420, top: 56 }));
+    act(() => useAjPanelInsetStore.setState({ room: 432, inset: 432 }));
 
     let closed = () => {};
     act(() => {
@@ -87,6 +87,21 @@ describe("DashboardLayout — what a dialog beside the Aj panel covers", () => {
 
     act(() => closed());
     expect(document.querySelector("[inert]")).toBeNull();
+  });
+
+  it("moves over for the floating panel: the whole dashboard is padded by the room the panel takes", () => {
+    render(
+      <DashboardLayout>
+        <p>page</p>
+      </DashboardLayout>,
+    );
+
+    // Sidebar, top bar and page all sit inside the padded box, so none of
+    // them ends up under the panel.
+    const root = screen.getByTestId("sidebar").closest<HTMLElement>(".h-screen")!;
+    expect(root.style.paddingRight).toBe("var(--aj-panel-room, 0px)");
+    expect(root).toContainElement(screen.getByTestId("top-bar"));
+    expect(root).toContainElement(screen.getByRole("main"));
   });
 
   it("leaves the page alone for a dialog that opens while the panel is not docked", () => {

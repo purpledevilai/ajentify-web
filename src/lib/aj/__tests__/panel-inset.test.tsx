@@ -3,8 +3,12 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 
 import { AjPanelInset } from "@/components/chat/aj-panel-inset";
 import {
+  AJ_FLOAT_LEAVING_CLASS,
   AJ_PANEL_INSET_VAR,
-  AJ_PANEL_TOP_VAR,
+  AJ_PANEL_LAYER_ABOVE_DIALOGS,
+  AJ_PANEL_LAYER_BELOW_DIALOGS,
+  AJ_PANEL_LAYER_VAR,
+  AJ_PANEL_ROOM_VAR,
   MIN_DIALOG_AREA_PX,
   dialogOpenedBesideAjPanel,
   isInAjPanel,
@@ -16,11 +20,12 @@ import {
 
 // --- A dashboard the size of a laptop screen ---------------------------------
 // jsdom lays nothing out, so the sizes the measurement reads are set by hand:
-// the viewport's width, the host's box (it starts under the 56px top bar and
-// ends at the right edge) and the panel's layout width.
+// the viewport's width, the host's box and the panel's layout width. The
+// floating panel is fixed 12px from the window's right edge, as `.aj-float`
+// in `globals.css` places it; jsdom reads that from the inline style.
 
 const VIEWPORT_WIDTH = 1440;
-const TOP_BAR_HEIGHT = 56;
+const FLOAT_GAP = 12;
 
 let viewportWidth = VIEWPORT_WIDTH;
 /** The ResizeObserver callbacks the measurement registered, to fire by hand. */
@@ -36,7 +41,7 @@ function mountHost() {
   const host = document.createElement("div");
   host.className = "aj-root aj-panel-host";
   host.getBoundingClientRect = () =>
-    ({ left: 240, right: viewportWidth, top: TOP_BAR_HEIGHT, bottom: 900 }) as DOMRect;
+    ({ left: 240, right: viewportWidth, top: 56, bottom: 900 }) as DOMRect;
   const body = document.createElement("div");
   body.className = "aj-panel-host-body";
   host.appendChild(body);
@@ -44,10 +49,14 @@ function mountHost() {
   return { host, body };
 }
 
-/** The docked panel: the host's last child, there only while the panel is open. */
-function openPanel(host: HTMLElement, width = 420) {
+/** The panel: the host's last child, there only while the panel is open. */
+function openPanel(host: HTMLElement, width = 420, { floating = true } = {}) {
   const panel = document.createElement("div");
-  panel.className = "aj-panel-chat";
+  panel.className = floating ? "aj-panel-chat aj-float" : "aj-panel-chat";
+  if (floating) {
+    panel.style.position = "fixed";
+    panel.style.right = `${FLOAT_GAP}px`;
+  }
   setLayoutWidth(panel, width);
   host.appendChild(panel);
   return panel;
@@ -56,12 +65,18 @@ function openPanel(host: HTMLElement, width = 420) {
 function published() {
   const style = document.documentElement.style;
   return {
+    room: style.getPropertyValue(AJ_PANEL_ROOM_VAR),
     inset: style.getPropertyValue(AJ_PANEL_INSET_VAR),
-    top: style.getPropertyValue(AJ_PANEL_TOP_VAR),
-    store: useAjPanelInsetStore.getState().inset,
-    storeTop: useAjPanelInsetStore.getState().top,
+    layer: style.getPropertyValue(AJ_PANEL_LAYER_VAR),
+    storeRoom: useAjPanelInsetStore.getState().room,
+    storeInset: useAjPanelInsetStore.getState().inset,
   };
 }
+
+const ABOVE = String(AJ_PANEL_LAYER_ABOVE_DIALOGS);
+const BELOW = String(AJ_PANEL_LAYER_BELOW_DIALOGS);
+/** No panel: nothing is left free, and nothing floats above a dialog. */
+const NO_PANEL = { room: "0px", inset: "0px", layer: BELOW, storeRoom: 0, storeInset: 0 };
 
 beforeEach(() => {
   viewportWidth = VIEWPORT_WIDTH;
@@ -88,7 +103,7 @@ beforeEach(() => {
       }
     },
   );
-  useAjPanelInsetStore.setState({ inset: 0, top: 0, dialogsBesidePanel: 0 });
+  useAjPanelInsetStore.setState({ room: 0, inset: 0, dialogsBesidePanel: 0 });
 });
 
 afterEach(() => {
@@ -111,13 +126,20 @@ describe("resolveAjPanelInset", () => {
   });
 });
 
-describe("<AjPanelInset /> — measuring the docked panel", () => {
-  it("publishes the open panel's width and top edge, as CSS variables and in the store", () => {
+describe("<AjPanelInset /> — measuring the floating panel", () => {
+  it("publishes the room the panel takes, its gap to the window's edge included, and floats it above dialogs", () => {
     const { host, body } = mountHost();
     const panel = openPanel(host);
     render(<AjPanelInset />, { container: body });
 
-    expect(published()).toEqual({ inset: "420px", top: "56px", store: 420, storeTop: 56 });
+    // 420 wide, 12 from the edge: the dashboard and dialogs both leave 432.
+    expect(published()).toEqual({
+      room: "432px",
+      inset: "432px",
+      layer: ABOVE,
+      storeRoom: 432,
+      storeInset: 432,
+    });
     expect(observedByResize).toEqual([panel]);
   });
 
@@ -125,7 +147,7 @@ describe("<AjPanelInset /> — measuring the docked panel", () => {
     const { body } = mountHost();
     render(<AjPanelInset />, { container: body });
 
-    expect(published()).toEqual({ inset: "0px", top: "0px", store: 0, storeTop: 0 });
+    expect(published()).toEqual(NO_PANEL);
   });
 
   it("follows the panel as it is opened and closed", async () => {
@@ -133,13 +155,30 @@ describe("<AjPanelInset /> — measuring the docked panel", () => {
     render(<AjPanelInset />, { container: body });
 
     const panel = openPanel(host, 480);
-    await waitFor(() => expect(published().inset).toBe("480px"));
-    expect(published().store).toBe(480);
+    await waitFor(() => expect(published().room).toBe("492px"));
+    expect(published().storeInset).toBe(492);
 
     panel.remove();
-    await waitFor(() => expect(published().inset).toBe("0px"));
-    expect(published()).toEqual({ inset: "0px", top: "0px", store: 0, storeTop: 0 });
+    await waitFor(() => expect(published().room).toBe("0px"));
+    expect(published()).toEqual(NO_PANEL);
     expect(observedByResize).toEqual([]);
+  });
+
+  it("gives the room back as soon as the panel starts to float out, before it is removed", async () => {
+    const { host, body } = mountHost();
+    const panel = openPanel(host);
+    render(<AjPanelInset />, { container: body });
+    expect(published().room).toBe("432px");
+
+    panel.classList.add(AJ_FLOAT_LEAVING_CLASS);
+
+    // The dashboard closes up while the card goes, not after.
+    await waitFor(() => expect(published()).toEqual(NO_PANEL));
+    expect(host.contains(panel)).toBe(true);
+
+    // Reopened before it was gone: it takes its room again.
+    panel.classList.remove(AJ_FLOAT_LEAVING_CLASS);
+    await waitFor(() => expect(published().room).toBe("432px"));
   });
 
   it("follows the panel as the user drags it wider", () => {
@@ -150,25 +189,41 @@ describe("<AjPanelInset /> — measuring the docked panel", () => {
     setLayoutWidth(panel, 600);
     act(() => resizeCallbacks.forEach((fire) => fire()));
 
-    expect(published()).toEqual({ inset: "600px", top: "56px", store: 600, storeTop: 56 });
+    expect(published()).toMatchObject({ room: "612px", inset: "612px", storeRoom: 612 });
   });
 
-  it("stops making room when the window gets too narrow, and starts again when it widens", () => {
+  it("in a window too narrow for a dialog beside it, the panel keeps its room but drops below dialogs", () => {
     const { host, body } = mountHost();
     openPanel(host);
     render(<AjPanelInset />, { container: body });
 
-    viewportWidth = 420 + MIN_DIALOG_AREA_PX - 1;
+    viewportWidth = 432 + MIN_DIALOG_AREA_PX - 1;
     act(() => {
       window.dispatchEvent(new Event("resize"));
     });
-    expect(published()).toEqual({ inset: "0px", top: "0px", store: 0, storeTop: 0 });
+    // Dialogs cover the panel there, as any modal would: it must not float over them.
+    expect(published()).toEqual({
+      room: "432px",
+      inset: "0px",
+      layer: BELOW,
+      storeRoom: 432,
+      storeInset: 0,
+    });
 
-    viewportWidth = 420 + MIN_DIALOG_AREA_PX;
+    viewportWidth = 432 + MIN_DIALOG_AREA_PX;
     act(() => {
       window.dispatchEvent(new Event("resize"));
     });
-    expect(published().inset).toBe("420px");
+    expect(published()).toMatchObject({ inset: "432px", layer: ABOVE });
+  });
+
+  it("measures a panel that is in the page's flow from the host's right edge", () => {
+    // Without `.aj-float` the panel is the host's last column, flush with it.
+    const { host, body } = mountHost();
+    openPanel(host, 420, { floating: false });
+    render(<AjPanelInset />, { container: body });
+
+    expect(published()).toMatchObject({ room: "420px", inset: "420px" });
   });
 
   it("publishes 0px on a small screen, where the panel is a sheet and there is no host", () => {
@@ -178,29 +233,29 @@ describe("<AjPanelInset /> — measuring the docked panel", () => {
     document.body.appendChild(sheet);
     render(<AjPanelInset />);
 
-    expect(published()).toEqual({ inset: "0px", top: "0px", store: 0, storeTop: 0 });
+    expect(published()).toEqual(NO_PANEL);
   });
 
   it("ignores a panel that is not the one it was rendered beside", () => {
     const { body } = mountHost();
     const elsewhere = document.createElement("div");
-    elsewhere.className = "aj-panel-chat";
+    elsewhere.className = "aj-panel-chat aj-float";
     setLayoutWidth(elsewhere, 420);
     document.body.appendChild(elsewhere);
     render(<AjPanelInset />, { container: body });
 
-    expect(published().inset).toBe("0px");
+    expect(published().room).toBe("0px");
   });
 
   it("removes the variables and resets the store when the dashboard unmounts", () => {
     const { host, body } = mountHost();
     openPanel(host);
     const { unmount } = render(<AjPanelInset />, { container: body });
-    expect(published().store).toBe(420);
+    expect(published().storeRoom).toBe(432);
 
     unmount();
 
-    expect(published()).toEqual({ inset: "", top: "", store: 0, storeTop: 0 });
+    expect(published()).toEqual({ room: "", inset: "", layer: "", storeRoom: 0, storeInset: 0 });
     expect(resizeCallbacks).toEqual([]);
   });
 
@@ -217,15 +272,15 @@ describe("what dialogs and the layout read", () => {
     const { result } = renderHook(() => useDialogsStayBesideAjPanel());
     expect(result.current).toBe(false);
 
-    act(() => useAjPanelInsetStore.setState({ inset: 420, top: 56 }));
+    act(() => useAjPanelInsetStore.setState({ room: 432, inset: 432 }));
     expect(result.current).toBe(true);
 
-    act(() => useAjPanelInsetStore.setState({ inset: 0, top: 0 }));
+    act(() => useAjPanelInsetStore.setState({ room: 0, inset: 0 }));
     expect(result.current).toBe(false);
   });
 
   it("the page is covered while a dialog is open beside the panel, and not after the last one closes", () => {
-    act(() => useAjPanelInsetStore.setState({ inset: 420, top: 56 }));
+    act(() => useAjPanelInsetStore.setState({ room: 432, inset: 432 }));
     const { result } = renderHook(() => useDialogCoversPage());
     expect(result.current).toBe(false);
 

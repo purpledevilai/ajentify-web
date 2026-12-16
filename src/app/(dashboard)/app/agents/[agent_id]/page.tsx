@@ -55,7 +55,6 @@ import {
   type StartSessionConfig,
 } from "@/components/blocks/start-session-dialog";
 import { AgentChatSessionDialog } from "@/components/blocks/agent-chat-session-dialog";
-import { AgentVoiceSessionDialog } from "@/components/blocks/agent-voice-session-dialog";
 import { useAgentBuilderStore } from "@/lib/stores/agent-builder-store";
 import { useAgentsStore, agentsActions } from "@/lib/stores/agents-store";
 import { useToolsStore } from "@/lib/stores/tools-store";
@@ -639,6 +638,7 @@ export default function AgentBuilderPage() {
   const [deletingSchedule, setDeletingSchedule] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   // Which of the two header buttons was clicked: every agent can chat and call.
+  // Both open the same test dialog; "voice" opens it straight into a call.
   const [sessionKind, setSessionKind] = useState<SessionKind>("chat");
   const [sessionOpen, setSessionOpen] = useState(false);
   const [sessionConfig, setSessionConfig] = useState<StartSessionConfig | null>(
@@ -2277,28 +2277,20 @@ export default function AgentBuilderPage() {
         }}
       />
 
-      {sessionOpen &&
-        sessionConfig &&
-        (sessionKind === "voice" ? (
-          <AgentVoiceSessionDialog
-            open={sessionOpen}
-            onOpenChange={setSessionOpen}
-            agentId={agent_id}
-            agentName={form.agent_name}
-            promptArgs={sessionConfig.promptArgs}
-            userDefined={sessionConfig.userDefined}
-          />
-        ) : (
-          <AgentChatSessionDialog
-            open={sessionOpen}
-            onOpenChange={setSessionOpen}
-            agentId={agent_id}
-            agentName={form.agent_name}
-            agentSpeaksFirst={form.agent_speaks_first}
-            promptArgs={sessionConfig.promptArgs}
-            userDefined={sessionConfig.userDefined}
-          />
-        ))}
+      {/* One dialog for both: a chat that can take a call, opened in a call
+          when "Voice call" was clicked. */}
+      {sessionOpen && sessionConfig && (
+        <AgentChatSessionDialog
+          open={sessionOpen}
+          onOpenChange={setSessionOpen}
+          agentId={agent_id}
+          agentName={form.agent_name}
+          agentSpeaksFirst={form.agent_speaks_first}
+          promptArgs={sessionConfig.promptArgs}
+          userDefined={sessionConfig.userDefined}
+          startInCall={sessionKind === "voice"}
+        />
+      )}
     </div>
   );
 }

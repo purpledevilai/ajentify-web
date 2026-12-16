@@ -17,6 +17,7 @@ import {
   useChat,
   useContextHistory,
   useCurrentContext,
+  useVoiceCall,
   type AjentifyError,
   type AjentifyProxyRequest,
   type ConnectionStatus,
@@ -37,6 +38,7 @@ import { chatWebsocketUrl } from "@/lib/session/start-agent-session";
 import { useIsMobile } from "@/lib/hooks/use-media-query";
 import {
   consumeAddMessageParam,
+  consumeCallParam,
   readLastAgentId,
   resolveInitialAgentId,
   writeLastAgentId,
@@ -58,6 +60,13 @@ const CHAT_ROUTE = "/app/chat";
 const chatHref = (id: string) => `${CHAT_ROUTE}/${id}`;
 
 /**
+ * Voice calls on this page: the composer's call button, and `?call=1`. The
+ * call runs on the conversation that is open, through the chat SDK
+ * (`useVoiceCall`); its voice socket is derived from `websocketUrl`.
+ */
+const CHAT_PAGE_VOICE_ENABLED = true;
+
+/**
  * `/app/chat` — the consumer chat page. Mounts its own `AjentifyProvider`
  * (separate from the dashboard's docked Aj), with in-memory storage so it
  * never shares persisted state with it.
@@ -67,7 +76,8 @@ const chatHref = (id: string) => `${CHAT_ROUTE}/${id}`;
  * the picker never requires a remount. This component is rendered from the
  * `/app/chat` route-group *layout* (not the pages) so navigating between
  * `/app/chat` and `/app/chat/[context_id]` keeps the provider — and the live
- * WebSocket — mounted.
+ * WebSocket — mounted. Leaving the page unmounts the provider, which closes
+ * the socket and ends a voice call that is running.
  */
 export function ChatPage({ contextId }: ChatPageProps) {
   const activeOrgId = useOrgStore((s) => s.activeOrgId);
@@ -165,6 +175,8 @@ export function ChatPage({ contextId }: ChatPageProps) {
       agentSpeaksFirst: false,
       storage: "memory" as const,
       themeBridge: "shadcn" as const,
+      voice: { enabled: CHAT_PAGE_VOICE_ENABLED },
+      // Also where a voice call that could not start, or dropped, is reported.
       onError: (err: AjentifyError) => {
         console.error("[chat-page]", err);
         toast.error(err.message || "Something went wrong in the chat.");
@@ -316,6 +328,18 @@ function ChatPageInner({
   const searchParams = useSearchParams();
 
   const chat = useChat();
+  // A voice call on the open conversation. While one is up `chat.status` is
+  // `in_call`: the chat's own socket is closed, the transcripts land in
+  // `chat.messages`, and `chat.send` goes to the agent on the call.
+  const voice = useVoiceCall();
+  const {
+    enabled: callEnabled,
+    supported: callSupported,
+    status: callStatus,
+    available: callAvailable,
+    start: startCall,
+    end: endCall,
+  } = voice;
   const {
     history,
     loading: historyLoading,
@@ -388,8 +412,11 @@ function ChatPageInner({
     const prev = prevRouteRef.current;
     prevRouteRef.current = routeContextId;
     if (routeContextId) {
-      // Only once the access gate has cleared the route's context.
-      if (gateOk && liveContextId !== routeContextId) openContext(routeContextId);
+      // Only once the access gate has cleared the route's context, and a call
+      // on the conversation being left has finished hanging up (see below).
+      if (gateOk && liveContextId !== routeContextId && callStatus === "idle") {
+        openContext(routeContextId);
+      }
       return;
     }
     // `/app/chat`: on first mount, or when coming back from a conversation,
@@ -401,7 +428,22 @@ function ChatPageInner({
     }
     // `liveContextId` intentionally omitted: this effect reacts to the URL only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeContextId, gateOk, openContext, clearCurrent, createNew]);
+  }, [routeContextId, gateOk, callStatus, openContext, clearCurrent, createNew]);
+
+  // A call belongs to the conversation it was started on. The SDK ends it
+  // when the chat itself moves on (`switchTo`, `clearCurrent`, `createNew`),
+  // but this page checks access first and switches only after: until the
+  // gate has answered, and for good when it refuses, the conversation the
+  // user left is still the live one, with its call running and no controls
+  // on screen. So hang up as soon as the URL points at another conversation.
+  // `end()` puts the left conversation back in text mode; the effect above
+  // opens the new one once that is done, so the two never overlap.
+  useEffect(() => {
+    if (callStatus !== "connecting" && callStatus !== "active") return;
+    if (routeContextId && liveContextId && routeContextId !== liveContextId) {
+      void endCall();
+    }
+  }, [routeContextId, liveContextId, callStatus, endCall]);
 
   // Store → URL: the first send on a draft materialises a context; once the
   // store has its id, move the URL to `/app/chat/<id>` without a remount.
@@ -424,6 +466,15 @@ function ChatPageInner({
       void loadHistory().catch(() => {});
     }
   }, [chat.status, loadHistory]);
+  // And when a call ends: what was said is in the conversation now.
+  const prevCallStatusRef = useRef(callStatus);
+  useEffect(() => {
+    const prev = prevCallStatusRef.current;
+    prevCallStatusRef.current = callStatus;
+    if (prev !== "idle" && callStatus === "idle") {
+      void loadHistory().catch(() => {});
+    }
+  }, [callStatus, loadHistory]);
 
   // --- Deep link `?add_message=` --------------------------------------------------
   const addMessage = useMemo(
@@ -445,15 +496,68 @@ function ChatPageInner({
     const text = addMessage.text;
     if (!text) return;
     // Wait until the URL's context is the live one, `switchTo` has fully
-    // resolved (incl. message hydration) and the socket is usable.
-    if (liveContextId !== routeContextId || switchingId !== null || !SENDABLE.has(chatStatus)) return;
+    // resolved (incl. message hydration) and the socket is usable. During a
+    // voice call the text goes to the agent on the call, once the call is up.
+    const sendable =
+      chatStatus === "in_call" ? callStatus === "active" : SENDABLE.has(chatStatus);
+    if (liveContextId !== routeContextId || switchingId !== null || !sendable) return;
     // Exactly once per (context, text) — survives re-renders and StrictMode.
     const key = `${routeContextId}:${text}`;
     if (addMessageSentRef.current === key) return;
     addMessageSentRef.current = key;
     void sendMessage(text).catch(() => {});
     router.replace(addMessage.strippedUrl);
-  }, [addMessage, routeContextId, liveContextId, switchingId, chatStatus, sendMessage, router]);
+  }, [addMessage, routeContextId, liveContextId, switchingId, chatStatus, callStatus, sendMessage, router]);
+
+  // --- Deep link `?call=1` -------------------------------------------------------
+  // `/app/chat/<context_id>?call=1` (the context page's "Voice call") opens the
+  // conversation and starts one voice call on it.
+  const callParam = useMemo(
+    () => consumeCallParam(pathname, searchParams.toString()),
+    [pathname, searchParams]
+  );
+  const callStartedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!routeContextId || !callParam.call) return;
+    // A link that also carries `?add_message=`: the text is sent first (the
+    // effect above strips its own parameter), the call starts after the reply.
+    if (addMessage.text || addMessage.tooLong) return;
+    // As for `?add_message=`: the access gate has passed, the URL's context is
+    // the live one and `switchTo` has fully resolved.
+    if (liveContextId !== routeContextId || switchingId !== null) return;
+    // Exactly once per context: survives re-renders and StrictMode, and a
+    // call that was hung up or failed is not started again.
+    if (callStartedRef.current === routeContextId) return;
+    // No call can be made here: this browser has no WebRTC or no microphone
+    // API (the latter needs https or localhost), or calls are turned off.
+    // The conversation is open in text by now; say why there is no call.
+    if (!callEnabled || !callSupported) {
+      callStartedRef.current = routeContextId;
+      toast.error(
+        callEnabled
+          ? "This browser can't make voice calls. The conversation is open in text."
+          : "Voice calls are turned off here. The conversation is open in text."
+      );
+      router.replace(callParam.strippedUrl);
+      return;
+    }
+    // Not right now (the agent is answering): wait for the conversation to be idle.
+    if (!callAvailable) return;
+    callStartedRef.current = routeContextId;
+    void startCall();
+    router.replace(callParam.strippedUrl);
+  }, [
+    callParam,
+    addMessage,
+    routeContextId,
+    liveContextId,
+    switchingId,
+    callEnabled,
+    callSupported,
+    callAvailable,
+    startCall,
+    router,
+  ]);
 
   // --- Actions -----------------------------------------------------------------
   const [railOpen, setRailOpen] = useState(false);
@@ -521,9 +625,16 @@ function ChatPageInner({
         ? switchFailure
         : null;
   const isNewChat = !routeContextId;
+  // A call on the conversation that is on screen (not one the URL has left).
+  // Its controls are in the composer, so the composer stays up for it: no
+  // skeleton while the call connects on a conversation with no messages yet,
+  // or while the chat reconnects after hanging up.
+  const callOnScreen =
+    callStatus !== "idle" && (!routeContextId || liveContextId === routeContextId);
   const opening =
     !!routeContextId &&
     !failure &&
+    !callOnScreen &&
     (!gateOk ||
       liveContextId !== routeContextId ||
       (chat.status === "connecting" && chat.messages.length === 0));
@@ -533,20 +644,31 @@ function ChatPageInner({
   const historyAgentName = routeContextId
     ? history.find((h) => h.context_id === routeContextId)?.agent.agent_name
     : undefined;
+  // A call started on a new chat has no `chat.agent` until it ends (the
+  // agent's details arrive with the chat's own socket): it is the picked agent.
+  const callAgentName =
+    chat.status === "in_call" && !chat.agent ? pickedAgent?.agent_name : undefined;
   const headerAgentName = isNewChat
     ? (chat.agent?.agent_name ?? pickedAgent?.agent_name ?? "New chat")
-    : (chat.agent?.agent_name ?? historyAgentName ?? "Conversation");
+    : (chat.agent?.agent_name ?? historyAgentName ?? callAgentName ?? "Conversation");
 
   // NB: the SDK defines `isPreparingNewChat = creating || isDraft`, so on its own
   // it would disable the composer for the whole draft state — exactly when the
   // first send has to happen (it materialises the context). Only block while
   // `create_context` is actually in flight.
+  // A call that is still connecting, or hanging up, cannot take typed text:
+  // the send is held and what was typed stays in the box.
   const composerDisabled =
     chat.status === "connecting" ||
+    callStatus === "connecting" ||
+    callStatus === "ending" ||
     (chat.isPreparingNewChat && !chat.isDraft) ||
     (isNewChat && chat.isDraft && !selectedAgentId) ||
     opening ||
     !!failure;
+
+  // No call controls at all when voice is not turned on in the provider.
+  const composerVoice = callEnabled ? voice : undefined;
 
   const rail = (
     <HistoryRail
@@ -568,7 +690,18 @@ function ChatPageInner({
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center justify-between gap-3 px-4 md:px-6">
           <div className="flex min-w-0 items-center gap-2">
-            <StatusDot status={chat.status} />
+            <StatusDot
+              status={
+                chat.status === "in_call" && callStatus !== "active"
+                  ? "connecting"
+                  : // A new chat has no socket to be disconnected from. Its status
+                    // can still say so: under React StrictMode (`next dev`) the
+                    // provider's first mount is undone once, which disconnects it.
+                    chat.isDraft && chat.status === "disconnected"
+                    ? "draft"
+                    : chat.status
+              }
+            />
             <h1 className="truncate text-sm font-medium">{headerAgentName}</h1>
           </div>
           <div className="flex items-center gap-1">
@@ -630,6 +763,7 @@ function ChatPageInner({
               className="w-full max-w-3xl"
               onSend={send}
               disabled={composerDisabled}
+              voice={composerVoice}
               placeholder={
                 pickedAgent ? `Message ${pickedAgent.agent_name}…` : "Choose an agent to begin"
               }
@@ -644,6 +778,13 @@ function ChatPageInner({
               isWaitingForResponse={chat.isWaitingForResponse}
               isStreaming={BUSY.has(chat.status)}
               subagentRuns={chat.subagentRuns}
+              emptyHint={
+                callStatus === "connecting"
+                  ? "Starting the call…"
+                  : callStatus === "active"
+                    ? "You are on a call. Speak, or type below."
+                    : undefined
+              }
             />
             <div className="shrink-0 px-4 pt-2 pb-4 md:px-6 md:pb-6">
               <ChatComposer
@@ -653,6 +794,7 @@ function ChatPageInner({
                 canCancel={chat.canCancel}
                 isCancelling={chat.isCancelling}
                 onCancel={() => void chat.cancel()}
+                voice={composerVoice}
                 placeholder={`Message ${chat.agent?.agent_name ?? headerAgentName}…`}
                 autoFocus={!isMobile}
               />
@@ -703,6 +845,7 @@ const DOT: Record<ConnectionStatus, { className: string; label: string }> = {
   connected: { className: "bg-emerald-500", label: "Connected" },
   streaming: { className: "bg-primary animate-pulse", label: "Responding" },
   awaiting_tool_responses: { className: "bg-primary animate-pulse", label: "Working" },
+  in_call: { className: "bg-emerald-500", label: "On call" },
   error: { className: "bg-destructive", label: "Error" },
   disconnected: { className: "bg-destructive/70", label: "Disconnected" },
 };

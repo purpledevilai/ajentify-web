@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   ADD_MESSAGE_MAX_CHARS,
+  chatCallHref,
   consumeAddMessageParam,
+  consumeCallParam,
   groupHistoryByDate,
   historyGroupFor,
   lastAgentStorageKey,
@@ -53,6 +55,56 @@ describe("consumeAddMessageParam", () => {
     expect(
       consumeAddMessageParam("/p", `?add_message=${"y".repeat(ADD_MESSAGE_MAX_CHARS)}`).text
     ).toHaveLength(ADD_MESSAGE_MAX_CHARS);
+  });
+});
+
+describe("consumeCallParam", () => {
+  it("is not a call when the param is absent", () => {
+    expect(consumeCallParam("/app/chat/abc", "")).toEqual({
+      call: false,
+      strippedUrl: "/app/chat/abc",
+    });
+    expect(consumeCallParam("/app/chat/abc", "?x=1")).toEqual({
+      call: false,
+      strippedUrl: "/app/chat/abc?x=1",
+    });
+  });
+
+  it("is a call for call=1 and strips only that param", () => {
+    expect(consumeCallParam("/app/chat/abc", "?call=1")).toEqual({
+      call: true,
+      strippedUrl: "/app/chat/abc",
+    });
+    expect(consumeCallParam("/app/chat/abc", "call=1&tab=x")).toEqual({
+      call: true,
+      strippedUrl: "/app/chat/abc?tab=x",
+    });
+  });
+
+  it("leaves ?add_message= in place for its own handler", () => {
+    const r = consumeCallParam("/app/chat/abc", "?add_message=hi&call=1");
+    expect(r.call).toBe(true);
+    expect(r.strippedUrl).toBe("/app/chat/abc?add_message=hi");
+    // And the other way round.
+    expect(consumeAddMessageParam("/app/chat/abc", "?add_message=hi&call=1").strippedUrl).toBe(
+      "/app/chat/abc?call=1"
+    );
+  });
+
+  it("only the value 1 asks for a call", () => {
+    for (const value of ["0", "", "true", "yes", "11"]) {
+      expect(consumeCallParam("/p", `?call=${value}`).call).toBe(false);
+    }
+  });
+
+  it("round-trips the link the context page builds", () => {
+    const href = chatCallHref("ctx_1");
+    expect(href).toBe("/app/chat/ctx_1?call=1");
+    const [pathname, search] = href.split("?");
+    expect(consumeCallParam(pathname, search)).toEqual({
+      call: true,
+      strippedUrl: "/app/chat/ctx_1",
+    });
   });
 });
 

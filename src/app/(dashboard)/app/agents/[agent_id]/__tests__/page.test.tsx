@@ -68,7 +68,8 @@ vi.mock("@/components/blocks/agent-phone-number-section", () => ({
 }));
 vi.mock("@/components/blocks/add-tool-dialog", () => ({ AddToolDialog: () => null }));
 // The session dialogs are stand-ins that show what they were opened with:
-// which kind the start dialog was asked for, and which session dialog followed.
+// which kind the start dialog was asked for, and how the one test dialog (a
+// chat that can take a voice call) was opened after it: in text, or in a call.
 vi.mock("@/components/blocks/start-session-dialog", () => ({
   StartSessionDialog: (props: {
     open: boolean;
@@ -84,12 +85,28 @@ vi.mock("@/components/blocks/start-session-dialog", () => ({
     ) : null,
 }));
 vi.mock("@/components/blocks/agent-chat-session-dialog", () => ({
-  AgentChatSessionDialog: (props: { open: boolean; agentId: string }) =>
-    props.open ? <div data-testid="chat-session-dialog" data-agent-id={props.agentId} /> : null,
-}));
-vi.mock("@/components/blocks/agent-voice-session-dialog", () => ({
-  AgentVoiceSessionDialog: (props: { open: boolean; agentId: string }) =>
-    props.open ? <div data-testid="voice-session-dialog" data-agent-id={props.agentId} /> : null,
+  AgentChatSessionDialog: (props: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    agentId: string;
+    agentSpeaksFirst: boolean;
+    promptArgs: Record<string, string>;
+    userDefined: Record<string, unknown>;
+    startInCall?: boolean;
+  }) =>
+    props.open ? (
+      <div
+        data-testid="chat-session-dialog"
+        data-agent-id={props.agentId}
+        data-start-in-call={String(props.startInCall ?? false)}
+        data-agent-speaks-first={String(props.agentSpeaksFirst)}
+        data-session={JSON.stringify({ promptArgs: props.promptArgs, userDefined: props.userDefined })}
+      >
+        <button type="button" onClick={() => props.onOpenChange(false)}>
+          Close session
+        </button>
+      </div>
+    ) : null,
 }));
 // Only the picker is replaced (by a stand-in that shows its value):
 // `REALTIME_VOICES`, the list it offers and `set_realtime_voice` accepts, is
@@ -2940,26 +2957,55 @@ describe("/app/agents/[id] — Chat and Voice call are both offered", () => {
     expect(screen.getByTestId("start-session-dialog")).toHaveAttribute("data-kind", "chat");
 
     fireEvent.click(screen.getByRole("button", { name: "Start session" }));
-    expect(await screen.findByTestId("chat-session-dialog")).toHaveAttribute(
-      "data-agent-id",
-      "a_support",
-    );
-    expect(screen.queryByTestId("voice-session-dialog")).not.toBeInTheDocument();
+    const dialog = await screen.findByTestId("chat-session-dialog");
+    expect(dialog).toHaveAttribute("data-agent-id", "a_support");
+    // A text chat: no call until the user asks for one in the chat.
+    expect(dialog).toHaveAttribute("data-start-in-call", "false");
     expect(screen.queryByTestId("start-session-dialog")).not.toBeInTheDocument();
   });
 
-  it("starts a voice call from the Voice call button, also for an agent on a text model", async () => {
-    await renderBuilder({ ...SUPPORT, model_id: "gpt-5" });
+  it("Voice call opens the same chat dialog straight into a call, also for an agent on a text model", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: "gpt-5", agent_speaks_first: true });
 
     fireEvent.click(screen.getByRole("button", { name: "Voice call" }));
     expect(screen.getByTestId("start-session-dialog")).toHaveAttribute("data-kind", "voice");
 
     fireEvent.click(screen.getByRole("button", { name: "Start session" }));
-    expect(await screen.findByTestId("voice-session-dialog")).toHaveAttribute(
-      "data-agent-id",
-      "a_support",
+    // The chat dialog, told to start a call; there is no separate voice dialog.
+    const dialog = await screen.findByTestId("chat-session-dialog");
+    expect(screen.getAllByTestId("chat-session-dialog")).toHaveLength(1);
+    expect(dialog).toHaveAttribute("data-agent-id", "a_support");
+    expect(dialog).toHaveAttribute("data-start-in-call", "true");
+    // It gets the session's arguments and the agent's settings like a chat does.
+    expect(dialog).toHaveAttribute("data-agent-speaks-first", "true");
+    expect(dialog).toHaveAttribute(
+      "data-session",
+      JSON.stringify({ promptArgs: {}, userDefined: {} }),
     );
-    expect(screen.queryByTestId("chat-session-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("start-session-dialog")).not.toBeInTheDocument();
+  });
+
+  it("opens in text again when Chat is clicked after a voice call was closed", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: "gpt-5" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice call" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    expect(await screen.findByTestId("chat-session-dialog")).toHaveAttribute(
+      "data-start-in-call",
+      "true",
+    );
+    // Closing unmounts the dialog (and with it the call: see the dialog's own tests).
+    fireEvent.click(screen.getByRole("button", { name: "Close session" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("chat-session-dialog")).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    expect(await screen.findByTestId("chat-session-dialog")).toHaveAttribute(
+      "data-start-in-call",
+      "false",
+    );
   });
 
   it("disables both while there are unsaved changes", async () => {

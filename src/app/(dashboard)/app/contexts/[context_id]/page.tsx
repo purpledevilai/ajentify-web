@@ -11,12 +11,11 @@ import { Button } from "@/components/primitives/button";
 import { ContextUsage } from "@/components/primitives/context-usage";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CopyButton } from "@/components/blocks/copy-button";
-import { ContextVoiceSessionDialog } from "@/components/blocks/context-voice-session-dialog";
 import { contextsApi } from "@/lib/api/contexts";
 import { getErrorMessage } from "@/lib/api/errors";
-import { useAgentsStore } from "@/lib/stores/agents-store";
 import { useModelsStore } from "@/lib/stores/models-store";
 import { modelKind } from "@/lib/models";
+import { chatCallHref } from "@/lib/chat-page/helpers";
 import { formatDateTime } from "@/lib/utils/date";
 import { cn, formatCurrency } from "@/lib/utils";
 import type { ApiContext, ApiContextMessage } from "@/types/api";
@@ -181,7 +180,6 @@ export default function ContextDetailPage() {
   const [context, setContext] = useState<ApiContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [sessionOpen, setSessionOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const lastMessageRef = useRef<HTMLDivElement | null>(null);
   // Set by the bottom Refresh button so the view stays pinned to the newest
@@ -190,15 +188,11 @@ export default function ContextDetailPage() {
 
   const models = useModelsStore((s) => s.data);
   const ensureModels = useModelsStore((s) => s.ensureLoaded);
-  const agents = useAgentsStore((s) => s.data);
-  const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
 
   useEffect(() => {
-    // The models say what kind the context's model is (a label only); the
-    // agents give the name shown in the voice dialog.
+    // The models say what kind the context's model is (a label only).
     ensureModels();
-    ensureAgents();
-  }, [ensureModels, ensureAgents]);
+  }, [ensureModels]);
 
   useEffect(() => {
     if (!contextId) return;
@@ -221,17 +215,6 @@ export default function ContextDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [contextId]);
-
-  // Silent refetch after a session closes so the message list reflects the
-  // conversation that just happened.
-  const refetch = useCallback(async () => {
-    if (!contextId) return;
-    try {
-      setContext(await contextsApi.get(contextId, true));
-    } catch {
-      // keep the stale view; the user can reload
-    }
   }, [contextId]);
 
   // User-initiated re-fetch (top/bottom Refresh buttons) while following a
@@ -260,14 +243,11 @@ export default function ContextDetailPage() {
     lastMessageRef.current?.scrollIntoView?.({ block: "end" });
   }, [context]);
 
-  const agent = useMemo(
-    () => (context ? agents.find((a) => a.agent_id === context.agent_id) : undefined),
-    [agents, context],
-  );
   // Any conversation can be continued in text and by voice, whatever it was
   // started as: a chat runs on the context's messaging model (`model_id`) and
   // a call on the agent's voice model, each with a platform default. So
-  // neither button depends on the model.
+  // neither button depends on the model. Both continue in the chat page,
+  // which is a text and voice interface: "Voice call" opens it in a call.
   //
   // `model_id` is the messaging model, except on a conversation started as a
   // voice call before agents had two models: there it is a voice row, and the
@@ -276,15 +256,6 @@ export default function ContextDetailPage() {
     ? models.find((m) => m.model === context.model_id)
     : undefined;
   const contextModelKind = contextModel ? modelKind(contextModel) : null;
-  const agentName = agent?.agent_name ?? context?.agent_id ?? "Agent";
-
-  const handleSessionOpenChange = useCallback(
-    (open: boolean) => {
-      setSessionOpen(open);
-      if (!open) void refetch();
-    },
-    [refetch],
-  );
 
   useGetPageData(
     () => ({
@@ -305,12 +276,11 @@ export default function ContextDetailPage() {
               message_count: context.messages?.length ?? 0,
             }
           : null,
-        session_open: sessionOpen,
-        note: "Context inspector. The header has two buttons, for any conversation: Chat opens this context in the full chat page (/app/chat/<context_id>) and Voice call opens a voice session on this same context in a dialog (`session_open` is true while it is open). `context.model_id` is the model the conversation was created with: its messaging model, or a voice model (`model_kind` says which) when it was started as a voice call before agents had two models. A call always runs on the agent's current voice model. The messages are not in this page's state: read them with the read_context tool, passing this context_id.",
+        note: "Context inspector. The header has two buttons, for any conversation: Chat opens this context in the full chat page (/app/chat/<context_id>) and Voice call opens it there too and starts a voice call on it (/app/chat/<context_id>?call=1). `context.model_id` is the model the conversation was created with: its messaging model, or a voice model (`model_kind` says which) when it was started as a voice call before agents had two models. A call always runs on the agent's current voice model. The messages are not in this page's state: read them with the read_context tool, passing this context_id.",
       },
       actions: {},
     }),
-    [contextId, loading, error, context, contextModelKind, sessionOpen],
+    [contextId, loading, error, context, contextModelKind],
   );
 
   return (
@@ -330,22 +300,18 @@ export default function ContextDetailPage() {
         {!loading && !error && context && (
           <div className="ml-auto flex items-center gap-2">
             <RefreshButton refreshing={refreshing} onClick={() => void refresh()} />
-            {/* Text continues in the full chat page; a call opens in a dialog. */}
+            {/* Both continue in the full chat page; "Voice call" starts a call there. */}
             <Button asChild variant="outline" size="sm" className="sm:h-9 sm:px-4">
               <Link href={`/app/chat/${context.context_id}`} aria-label="Chat">
                 <MessageSquare className="size-4" />
                 <span className="hidden sm:inline">Chat</span>
               </Link>
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="sm:h-9 sm:px-4"
-              aria-label="Voice call"
-              onClick={() => setSessionOpen(true)}
-            >
-              <Mic className="size-4" />
-              <span className="hidden sm:inline">Voice call</span>
+            <Button asChild variant="outline" size="sm" className="sm:h-9 sm:px-4">
+              <Link href={chatCallHref(context.context_id)} aria-label="Voice call">
+                <Mic className="size-4" />
+                <span className="hidden sm:inline">Voice call</span>
+              </Link>
             </Button>
           </div>
         )}
@@ -470,17 +436,6 @@ export default function ContextDetailPage() {
             </div>
           </div>
         </>
-      )}
-
-      {/* A call opens in a dialog; text links to /app/chat. */}
-      {sessionOpen && context && (
-        <ContextVoiceSessionDialog
-          open={sessionOpen}
-          onOpenChange={handleSessionOpenChange}
-          contextId={context.context_id}
-          clientId={context.client_id ?? null}
-          agentName={agentName}
-        />
       )}
     </div>
   );

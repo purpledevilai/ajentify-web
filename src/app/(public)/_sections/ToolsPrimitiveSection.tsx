@@ -123,7 +123,7 @@ export function ToolsPrimitiveSection() {
             <p className="text-muted-foreground mt-4 text-lg leading-relaxed">
               Tools are how agents act on the real world &mdash; and that
               requires real authentication and security. Ajentify adapts to your
-              auth standards, giving agents real power only where they're allowed.
+              auth standards, giving agents real power only where they&apos;re allowed.
             </p>
 
             <p

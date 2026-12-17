@@ -165,6 +165,7 @@ vi.mock("@/lib/api/contexts", () => ({
 vi.mock("@/lib/api/api-keys", () => ({ apiKeysApi: { generate: vi.fn() } }));
 
 import { ChatPage } from "../chat-page";
+import { api } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/errors";
 import { lastAgentStorageKey } from "@/lib/chat-page/helpers";
 
@@ -314,6 +315,61 @@ describe("ChatPage — new chat (/app/chat)", () => {
     rerender(<ChatPage contextId="new1" />);
     expect(sdk.switchTo).not.toHaveBeenCalled();
     expect(sdk.createNew).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ChatPage — conversation titles in the rail", () => {
+  it("shows a conversation's title in its row, and the last message where there is none", async () => {
+    sdk.history = [
+      {
+        context_id: "h1",
+        agent: { agent_id: "ag1", agent_name: "Concierge" },
+        title: "Booking a table for six",
+        summary: "Asked for Tuesday at 7pm.",
+        last_message: "See you on Tuesday.",
+        updated_at: 3,
+      },
+      { context_id: "h2", agent: { agent_id: "ag2", agent_name: "Voice bot" }, title: null, last_message: "Untitled chat", updated_at: 2 },
+      { context_id: "h3", agent: { agent_id: "ag1", agent_name: "Concierge" }, last_message: "", updated_at: 1 },
+    ];
+    render(<ChatPage />);
+
+    // The rail is rendered twice (desktop column + mobile drawer); look in the column.
+    await waitFor(() => expect(screen.getAllByText("Booking a table for six").length).toBeGreaterThan(0));
+    expect(screen.getAllByText("Booking a table for six")[0]).toHaveAttribute(
+      "title",
+      "Asked for Tuesday at 7pm."
+    );
+    expect(screen.queryByText("See you on Tuesday.")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Untitled chat")[0]).not.toHaveAttribute("title");
+    expect(screen.getAllByText("New conversation").length).toBeGreaterThan(0);
+
+    // A titled row opens its conversation like any other.
+    fireEvent.click(screen.getAllByText("Booking a table for six")[0]);
+    expect(router.push).toHaveBeenCalledWith("/app/chat/h1");
+  });
+
+  it("hands the SDK the rows of GET /context-history as the API sent them, title and summary included", async () => {
+    const rows = [
+      {
+        context_id: "h1",
+        agent: { agent_id: "ag1", agent_name: "Concierge" },
+        title: "Booking a table for six",
+        summary: "Asked for Tuesday at 7pm.",
+        last_message: "See you on Tuesday.",
+        created_at: 1,
+        updated_at: 3,
+      },
+      // What the API on staging sends today: neither field.
+      { context_id: "h2", agent: { agent_id: "ag1", agent_name: "Concierge" }, last_message: "Old chat", created_at: 1, updated_at: 2 },
+    ];
+    vi.mocked(api.get).mockReset();
+    vi.mocked(api.get).mockResolvedValue({ contexts: rows });
+    render(<ChatPage />);
+
+    const proxy = sdk.providerConfig!.onAjentifyProxyRequest as (r: { type: string }) => Promise<unknown>;
+    await expect(proxy({ type: "get_context_history" })).resolves.toEqual(rows);
+    expect(api.get).toHaveBeenCalledWith("/context-history");
   });
 });
 

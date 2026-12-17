@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from "react";
 import { Loader2, MoreHorizontal, Plus, Trash2 } from "lucide-react";
-import type { HistoryContext } from "@ajentify/chat";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -15,9 +14,10 @@ import { ConfirmDialog } from "@/components/blocks/confirm-dialog";
 import { groupHistoryByDate } from "@/lib/chat-page/helpers";
 import { formatRelativeTime } from "@/lib/utils/date";
 import { cn } from "@/lib/utils";
+import type { ApiHistoryContext } from "@/types/api";
 
 export interface HistoryRailProps {
-  history: HistoryContext[];
+  history: ApiHistoryContext[];
   loading: boolean;
   loaded: boolean;
   error: string | null;
@@ -46,7 +46,7 @@ export function HistoryRail({
   className,
 }: HistoryRailProps) {
   const groups = useMemo(() => groupHistoryByDate(history), [history]);
-  const [pendingDelete, setPendingDelete] = useState<HistoryContext | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ApiHistoryContext | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   async function confirmDelete() {
@@ -164,13 +164,21 @@ function HistoryRow({
   onSelect,
   onDelete,
 }: {
-  item: HistoryContext;
+  item: ApiHistoryContext;
   active: boolean;
   onSelect: () => void;
   onDelete: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const preview = item.last_message?.trim() || "New conversation";
+  // The API titles a conversation after its first exchange; older ones, and
+  // new ones until then, have none and keep the last-message preview.
+  const title = item.title?.trim();
+  const lastMessage = item.last_message?.trim();
+  const preview = title || lastMessage || "New conversation";
+  // A titled row no longer shows its last message, so its summary (or,
+  // without one, that last message) is the hover text. An untitled row has
+  // none, as before.
+  const hover = title ? item.summary?.trim() || lastMessage || undefined : undefined;
   return (
     <li
       className={cn(
@@ -190,7 +198,9 @@ function HistoryRow({
             {formatRelativeTime(item.updated_at)}
           </span>
         </span>
-        <span className="text-muted-foreground truncate text-xs">{preview}</span>
+        <span className="text-muted-foreground truncate text-xs" title={hover}>
+          {preview}
+        </span>
       </button>
       <div
         className={cn(

@@ -412,11 +412,13 @@ export default function ContextsPage() {
                       )}
                     </Td>
                     <Td>
+                      {/* The conversation's title when the API has written
+                          one; the last message stays on hover either way. */}
                       <span
                         className="text-muted-foreground block truncate"
                         title={ctx.last_message_preview ?? undefined}
                       >
-                        {ctx.last_message_preview || "—"}
+                        {ctx.title?.trim() || ctx.last_message_preview || "—"}
                       </span>
                     </Td>
                     <Td className="text-right whitespace-nowrap tabular-nums">

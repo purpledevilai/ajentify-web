@@ -64,6 +64,7 @@ function contextToSummary(c: ApiContext): ApiOrgContextSummary {
     user_id: c.user_id,
     client_id: c.client_id ?? null,
     owner_kind: c.user_id === "public" ? "public" : "api_key",
+    title: c.title ?? null,
     last_message_preview: preview,
     total_cost: c.total_cost ?? null,
     created_at: c.created_at ?? 0,

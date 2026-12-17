@@ -85,3 +85,51 @@ describe("contexts store total_cost", () => {
     expect(useContextsStore.getState().data[0].total_cost).toBeNull();
   });
 });
+
+describe("contexts store title", () => {
+  it("keeps each row's title as the list endpoint returned it (set, null or absent)", async () => {
+    const rows = [
+      row({ context_id: "a", title: "Booking a table for six" }),
+      row({ context_id: "b", title: null }),
+      row({ context_id: "c" }),
+    ];
+    listOrg.mockResolvedValue({ contexts: rows, next_cursor: null });
+
+    await useContextsStore.getState().load(true);
+
+    expect(useContextsStore.getState().data).toEqual(rows);
+    expect(useContextsStore.getState().data[2]).not.toHaveProperty("title");
+  });
+
+  it("carries title onto the row built for an exact context_id filter", async () => {
+    get.mockResolvedValue(
+      context({ title: "Booking a table for six", summary: "Asked for Tuesday at 7pm." })
+    );
+    useContextsStore.getState().setFilters({ contextId: "ctx_1" });
+
+    await useContextsStore.getState().load(true);
+
+    expect(get).toHaveBeenCalledWith("ctx_1", false);
+    expect(listOrg).not.toHaveBeenCalled();
+    expect(useContextsStore.getState().data).toHaveLength(1);
+    expect(useContextsStore.getState().data[0]).toMatchObject({
+      context_id: "ctx_1",
+      title: "Booking a table for six",
+      // The last-message preview is still built from the messages.
+      last_message_preview: "hello",
+    });
+  });
+
+  it.each([
+    ["has none (what the API on staging sends today)", context()],
+    ["sends null", context({ title: null })],
+  ])("leaves that row's title null when the context %s", async (_label, ctx) => {
+    get.mockResolvedValue(ctx);
+    useContextsStore.getState().setFilters({ contextId: "ctx_1" });
+
+    await useContextsStore.getState().load(true);
+
+    expect(useContextsStore.getState().data[0].title).toBeNull();
+    expect(useContextsStore.getState().data[0].last_message_preview).toBe("hello");
+  });
+});

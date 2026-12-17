@@ -1,3 +1,5 @@
+import type { HistoryContext } from "@ajentify/chat";
+
 export interface ApiUser {
   id: string;
   email: string;
@@ -1021,6 +1023,12 @@ export interface ApiContext {
   org_id?: string | null;
   user_id: string;
   client_id?: string | null;
+  /**
+   * Short title and summary of the conversation, written by the API. Null or
+   * absent on older conversations, and on a new one until its first exchange.
+   */
+  title?: string | null;
+  summary?: string | null;
   messages: ApiContextMessage[];
   /** Snapshot of the agent's resolved system prompt at context-creation time. */
   system_prompt?: string | null;
@@ -1047,6 +1055,11 @@ export interface ApiOrgContextSummary {
   user_id: string;
   client_id?: string | null;
   owner_kind: ContextOwnerKind;
+  /**
+   * Short title of the conversation, written by the API. Null or absent on
+   * older conversations, and on a new one until its first exchange.
+   */
+  title?: string | null;
   last_message_preview?: string | null;
   /**
    * Cumulative cost in USD of every LLM call made for this context, including
@@ -1058,6 +1071,18 @@ export interface ApiOrgContextSummary {
   updated_at: number;
   expires_at?: number | null;
 }
+
+/**
+ * Row of GET /context-history. `HistoryContext` in `@ajentify/chat` 0.11 does
+ * not declare `title` / `summary`; the SDK hands the rows it is given back
+ * unchanged, so they are on the rows `useContextHistory()` returns whenever
+ * the API sent them. Null or absent on older conversations, and on a new one
+ * until its first exchange.
+ */
+export type ApiHistoryContext = HistoryContext & {
+  title?: string | null;
+  summary?: string | null;
+};
 
 export interface GetOrgContextsResponse {
   contexts: ApiOrgContextSummary[];

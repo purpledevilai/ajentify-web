@@ -21,7 +21,6 @@ import {
   type AjentifyError,
   type AjentifyProxyRequest,
   type ConnectionStatus,
-  type HistoryContext,
 } from "@ajentify/chat";
 
 import { Button } from "@/components/ui/button";
@@ -44,7 +43,7 @@ import {
   writeLastAgentId,
 } from "@/lib/chat-page/helpers";
 import { cn } from "@/lib/utils";
-import type { ApiAgent, ApiContext } from "@/types/api";
+import type { ApiAgent, ApiContext, ApiHistoryContext } from "@/types/api";
 
 import { AgentPicker } from "./agent-picker";
 import { ChatComposer } from "./chat-composer";
@@ -153,7 +152,9 @@ export function ChatPage({ contextId }: ChatPageProps) {
           return ctx;
         }
         case "get_context_history": {
-          const res = await api.get<{ contexts?: HistoryContext[] }>(
+          // The SDK keeps these rows as they are, `title` / `summary`
+          // included, and the rail reads them off `useContextHistory()`.
+          const res = await api.get<{ contexts?: ApiHistoryContext[] }>(
             "/context-history"
           );
           return res.contexts ?? [];

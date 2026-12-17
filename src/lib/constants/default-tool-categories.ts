@@ -9,6 +9,7 @@
 export const DEFAULT_TOOL_CATEGORY_ORDER = [
   "Utility",
   "Agents",
+  "Conversations",
   "Agent Management",
   "Communication",
   "Filesystem",
@@ -53,6 +54,11 @@ export const TOOL_CATEGORY_COPY: Record<
     title: "Delegate to other agents",
     description:
       "Let this agent hand work to other agents in your organization and carry on while they work. create_context starts a fresh conversation with another agent (by agent id) and returns its context_id; send_context_message drops a message into that conversation and runs it. With await_response set, the other agent's reply comes back later as a send_context_message_response tool result and this agent picks up where it left off — so it can delegate several tasks in parallel, keep talking to the user, and report back when answers land. Chats built with @ajentify/chat show the sub-agent's progress inline. Tell the agent in its prompt which agent ids it may delegate to and when to wait for a reply.",
+  },
+  Conversations: {
+    title: "Look back at earlier conversations",
+    description:
+      "Let this agent look back at its own earlier conversations with the person it is talking to. list_conversations returns each one's id, title, summary, dates, message count and last message; read_conversation returns the user and agent messages of one of them, and with detail set to \"full\" the tool calls and their results as well. The same person means the same signed-in user, or otherwise the same client_id your integration passes when it starts a conversation. The agent only ever sees conversations between itself and that person. Anonymous visitors and phone callers have no earlier conversations to list for now. Tell the agent in its prompt when to look back, for example at the start of a conversation or when the user refers to something said before.",
   },
   "Agent Management": {
     title: "Agent Management",

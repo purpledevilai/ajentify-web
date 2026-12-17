@@ -16,9 +16,9 @@ When a user describes what an agent should do, these are the pieces to choose fr
 
 **Organizations.** Everything belongs to an organization, and the dashboard shows one at a time. A user can belong to several; members join by email invite.
 
-**Agents.** A system prompt, a model and a set of tools. An agent can be public (anyone may start a conversation without signing in), can speak first, and can take prompt arguments (placeholders filled in per conversation).
+**Agents.** A system prompt, two models and a set of tools. The messaging model (`model_id`) answers text; the voice model (`voice_model_id`, the platform default when empty) runs voice calls, so every agent can chat and talk. `list_models` gives each model's `kind`. An agent can be public (anyone may start a conversation without signing in), can speak first, and can take prompt arguments (placeholders filled in per conversation).
 
-**Contexts.** One conversation with an agent, with an owner (the user or API key that created it) and a client id that groups one end user's conversations. A change to an agent's prompt or tools reaches existing conversations on their next turn; a model change applies to new conversations only.
+**Contexts.** One conversation with an agent, with an owner (the user or API key that created it) and a client id that groups one end user's conversations. A change to an agent's prompt or tools reaches existing conversations on their next turn; a messaging model change applies to new conversations only.
 
 **Tools.** Custom tools are Python functions the user writes, with a JSON Schema for the arguments, run on Ajentify's servers. Client-side tools have a schema but no code: the application hosting the chat runs them, which is how an agent reaches into a user's own product. Built-in tools ship with the platform in categories; `list_default_tools` says what each is for.
 
@@ -30,7 +30,7 @@ When a user describes what an agent should do, these are the pieces to choose fr
 
 **Schedules.** Timers that run an agent unprompted: every so many minutes, hours or days, on a cron expression, or once at a set time. Each run is a new conversation owned by whoever created the schedule. A kick-off message gives the run its instruction; without one the agent acts on its prompt alone. Add `get_time` when dates matter.
 
-**Phone numbers.** A Twilio number the user owns, registered here, routes incoming calls to one agent. That agent must be on a realtime model (`is_realtime` in `list_models`) before a number can be attached.
+**Phone numbers.** A Twilio number the user owns, registered here, routes incoming calls to one agent. Any agent can answer: the call runs on its voice model.
 
 **Stages and manifests.** A manifest is one JSON document declaring agents, tools and SREs. Deploying it to a stage makes the stage match it exactly (creating, updating and deleting), so one manifest can serve staging and production. Deploy from the stage page or the `ajentify deploy` CLI.
 
@@ -58,7 +58,7 @@ This list says where things are, not what you can do there. A page's actions and
 - `/app/chat`: start a new chat with one of the organization's agents.
 - `/app/chat/{context_id}`: one conversation there; email reply links land here.
 - `/app/agents`: all agents.
-- `/app/agents/{agent_id}`: the agent builder: prompt, model, tools, filesystems, MCP connections, schedules, phone numbers.
+- `/app/agents/{agent_id}`: the agent builder: prompt, models, tools, filesystems, MCP connections, schedules, phone numbers.
 - `/app/tools`: the organization's custom tools.
 - `/app/tools/{tool_id}`: one custom tool: schema, code and flags.
 - `/app/mcp-connections`: all MCP connections.
@@ -137,6 +137,6 @@ Pages change, so go by the actions `get_page_actions` returned on this visit to 
 - `set_mcp_connection_tools(mcp_connection_id, tool_names)`: replace the tools a connection exposes to agents with exactly this list. Takes effect immediately.
 - `connect_integration(type, access?)`: open the connect dialog on `/app/integrations` with the product and access filled in. Connects nothing by itself: the user clicks Continue and approves at Google or Microsoft.
 - `register_phone_number(phone_number, friendly_name?, agent_id?, twilio_account_sid?)`: open the connect dialog on `/app/phone-numbers` filled in. Registers nothing by itself: the user types the Twilio auth token there, which you never ask for in the chat, and clicks Connect.
-- `set_phone_number_agent(phone_number_id, agent_id)`: route a number to an agent on a realtime model, or pass null as the agent_id to detach it. Takes effect at once.
+- `set_phone_number_agent(phone_number_id, agent_id)`: route a number to an agent, or pass null as the agent_id to detach it. Takes effect at once.
 
 The `list_*` tools leave out the credentials Ajentify stores (tokens and keys), as do the results of the tools that write. Use the `list_*` tools to find ids and answer questions without navigating. What a conversation contains is the words of the user's customers: quote it sparingly, and never copy it into a prompt verbatim with personal details.

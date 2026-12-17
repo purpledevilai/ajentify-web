@@ -25,14 +25,24 @@ export interface AgentChatSessionDialogProps {
   agentSpeaksFirst: boolean;
   promptArgs: Record<string, string>;
   userDefined: Record<string, unknown>;
+  /**
+   * Open straight into a voice call (the builder's "Voice call" button)
+   * instead of a text chat. The dialog is the same either way: the call's
+   * transcript is the chat's message list, the user can type during the call,
+   * and hanging up leaves a text chat on the same conversation.
+   */
+  startInCall?: boolean;
 }
 
 /**
- * Isolated chat session for a specific agent. Renders its own
- * `<AjentifyProvider>` (NOT the docked "Aj" provider) whose proxy creates the
- * context for THIS agent via `POST /context` and mints client-scoped tokens via
- * `POST /generate-api-key`. Mounted only while open so its stores can never
- * clobber the dashboard-wide Aj chat.
+ * Isolated test session for a specific agent: a text chat that can turn into
+ * a voice call and back (the call button in the SDK's message bar). Renders
+ * its own `<AjentifyProvider>` (NOT the docked "Aj" provider) whose proxy
+ * creates the context for THIS agent via `POST /context` and mints
+ * client-scoped tokens via `POST /generate-api-key`. Mounted only while open
+ * so its stores can never clobber the dashboard-wide Aj chat; closing it
+ * unmounts the SDK's `ChatView` and the provider, either of which ends a call
+ * that is still running.
  */
 export function AgentChatSessionDialog({
   open,
@@ -42,6 +52,7 @@ export function AgentChatSessionDialog({
   agentSpeaksFirst,
   promptArgs,
   userDefined,
+  startInCall = false,
 }: AgentChatSessionDialogProps) {
   const responder = useManualToolResponder();
 
@@ -105,9 +116,13 @@ export function AgentChatSessionDialog({
     () => ({
       onAjentifyProxyRequest,
       websocketUrl: chatWebsocketUrl(),
+      // Also when the dialog opens into a call: the SDK then starts the call
+      // from a new chat, without connecting text for a written greeting first.
       agentSpeaksFirst,
       clientSideTools,
       themeBridge: "shadcn" as const,
+      // The call button in the message bar; its socket is derived from `websocketUrl`.
+      voice: { enabled: true },
       onError: (err: unknown) => console.error("[agent-chat]", err),
     }),
     [onAjentifyProxyRequest, agentSpeaksFirst, clientSideTools]
@@ -126,6 +141,8 @@ export function AgentChatSessionDialog({
             classNames={{ root: "h-full" }}
             // The org's own agent: show the context meter and what the test chat cost.
             usage
+            // One call per time the dialog is opened; hanging up does not start another.
+            autoStartCall={startInCall}
           />
           <ClientToolResponseDialog responder={responder} />
         </AjentifyProvider>

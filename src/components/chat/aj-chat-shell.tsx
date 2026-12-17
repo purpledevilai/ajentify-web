@@ -34,7 +34,7 @@ import { useDataWindowsStore } from "@/lib/stores/data-windows-store";
 import { useJsonDocumentsStore } from "@/lib/stores/json-documents-store";
 import { useStagesStore } from "@/lib/stores/stages-store";
 import { useModelsStore } from "@/lib/stores/models-store";
-import { selectableModels } from "@/lib/models";
+import { modelKind, selectableModels } from "@/lib/models";
 import { useMcpConnectionsStore } from "@/lib/stores/mcp-connections-store";
 import { useFilesystemsStore } from "@/lib/stores/filesystems-store";
 import { usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
@@ -52,6 +52,7 @@ import {
 import type { AjToolDeps } from "@/lib/aj/tool-result";
 import { AJ_FLOAT_CLASS, useAjFloatPresence } from "@/lib/aj/float-presence";
 import { AJ_FLOAT_LEAVING_CLASS } from "@/lib/aj/panel-inset";
+import { AjConversationKeeper } from "@/components/chat/aj-conversation-keeper";
 import { createFilesystemToolHandlers, type FilesystemTools } from "@/lib/aj/filesystem-tools";
 import { createMcpToolHandlers, type McpTools } from "@/lib/aj/mcp-tools";
 import { createIntegrationToolHandlers, type IntegrationTools } from "@/lib/aj/integration-tools";
@@ -135,6 +136,19 @@ type AjWriteTools = FilesystemTools & McpTools & IntegrationTools & PhoneTools;
 async function onAjentifyProxyRequest(request: AjentifyProxyRequest): Promise<unknown> {
   return api.post<unknown>("/ajentify-proxy", request);
 }
+
+/**
+ * Whether Aj takes voice calls: the call button in the panel's message bar
+ * (`@ajentify/chat` voice mode). Set to `false` to take it away; nothing else
+ * needs to change. Aj's organization pays for the audio of every call.
+ *
+ * A call lives in the panel: the SDK's `ChatView` hangs up when it unmounts,
+ * and `ChatPanel` unmounts it when the panel closes (here after it has
+ * floated out, `useAjFloatPresence`) or changes between the floating card and
+ * the small-screen sheet. Moving between dashboard pages keeps the panel, and
+ * so the call; leaving the dashboard unmounts the provider, which ends it.
+ */
+export const AJ_VOICE_ENABLED = true;
 
 // --- What the list tools hand to Aj ------------------------------------------
 // The summaries of MCP connections, filesystems and phone numbers live in
@@ -1071,7 +1085,12 @@ export function createAjToolHandlers(deps: AjToolDeps): ToolHandlers<AjTools> {
     list_models: async () => {
       await useModelsStore.getState().ensureLoaded();
       // Only models that can still be selected (not shut down by their provider).
-      return selectableModels(useModelsStore.getState().data);
+      // `kind` says which agent field a model goes in: "messaging" for
+      // `model_id`, "voice" for `voice_model_id`.
+      return selectableModels(useModelsStore.getState().data).map((m) => ({
+        ...m,
+        kind: modelKind(m),
+      }));
     },
   };
 }
@@ -1116,9 +1135,11 @@ export function AjChatProvider({ children }: { children: React.ReactNode }) {
         websocketUrl: chatWebsocketUrl(),
         clientSideTools,
         themeBridge: "shadcn",
+        voice: { enabled: AJ_VOICE_ENABLED },
         onError: (err) => console.error("[ajentify]", err),
       }}
     >
+      <AjConversationKeeper />
       {children}
     </AjentifyProvider>
   );

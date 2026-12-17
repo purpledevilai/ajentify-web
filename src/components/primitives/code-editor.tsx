@@ -1,18 +1,26 @@
 "use client";
 
+/**
+ * `CodeEditor` is the public face of the code editor. CodeMirror itself (about 660 KB of
+ * JavaScript) lives in `./code-editor-impl` and is fetched with a dynamic `import()` the
+ * first time an editor is rendered, so pages that only might show an editor (a dialog
+ * that starts closed) do not download it up front.
+ *
+ * Keep this file free of runtime imports from `@uiw/react-codemirror`, `@codemirror/*`
+ * and `./code-editor-impl`: a single static one puts CodeMirror back into the initial
+ * JavaScript of every page that uses the editor. `import type` is erased and is fine.
+ */
 import * as React from "react";
-import CodeMirror, {
-  EditorView,
-  type ReactCodeMirrorProps,
-  type ReactCodeMirrorRef,
+import type {
+  ReactCodeMirrorProps,
+  ReactCodeMirrorRef,
 } from "@uiw/react-codemirror";
-import { python } from "@codemirror/lang-python";
-import { json } from "@codemirror/lang-json";
-import { javascript } from "@codemirror/lang-javascript";
-import { markdown } from "@codemirror/lang-markdown";
-import { oneDark } from "@codemirror/theme-one-dark";
-import { useTheme } from "next-themes";
+import { Button } from "@/components/primitives/button";
 import { cn } from "@/lib/utils";
+import {
+  CodeEditorPlaceholder,
+  DEFAULT_MIN_HEIGHT,
+} from "./code-editor-placeholder";
 
 export type CodeLanguage =
   | "python"
@@ -21,24 +29,6 @@ export type CodeLanguage =
   | "typescript"
   | "markdown"
   | "plain";
-
-const languageExtension = (lang: CodeLanguage) => {
-  switch (lang) {
-    case "python":
-      return [python()];
-    case "json":
-      return [json()];
-    case "javascript":
-      return [javascript()];
-    case "typescript":
-      return [javascript({ typescript: true })];
-    case "markdown":
-      return [markdown()];
-    case "plain":
-    default:
-      return [];
-  }
-};
 
 export interface CodeEditorProps
   extends Omit<
@@ -61,95 +51,68 @@ export interface CodeEditorProps
   extensions?: ReactCodeMirrorProps["extensions"];
 }
 
-const defaultBasicSetup: ReactCodeMirrorProps["basicSetup"] = {
-  lineNumbers: true,
-  foldGutter: true,
-  highlightActiveLine: true,
-  highlightActiveLineGutter: true,
-  bracketMatching: true,
-  closeBrackets: true,
-  autocompletion: true,
-  indentOnInput: true,
-  syntaxHighlighting: true,
-  searchKeymap: true,
-  history: true,
-};
+type EditorComponent = React.ComponentType<
+  CodeEditorProps & React.RefAttributes<ReactCodeMirrorRef>
+>;
+
+/**
+ * Stands in for the editor when its chunk cannot be fetched (offline, or a deploy
+ * replaced the chunk this page was built against). The way out it offers is a page
+ * reload, not an in-place retry: Turbopack's runtime remembers a failed chunk for the
+ * life of the page, so a second `import()` returns the same failure without touching
+ * the network (seen in a browser on Next 16.2.6, with the chunk reachable again).
+ */
+function CodeEditorLoadError({
+  className,
+  minHeight = DEFAULT_MIN_HEIGHT,
+}: CodeEditorProps) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex flex-col items-center justify-center gap-2 rounded-md border border-input bg-muted/30 px-3 py-2 text-center text-sm",
+        className
+      )}
+      style={{ minHeight }}
+    >
+      <p className="text-muted-foreground">
+        The code editor could not be loaded. Check your connection, then reload
+        the page.
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => window.location.reload()}
+      >
+        Reload page
+      </Button>
+    </div>
+  );
+}
+
+const LazyCodeEditor = React.lazy<EditorComponent>(() =>
+  import("./code-editor-impl").then(
+    (mod) => ({ default: mod.CodeEditorImpl }),
+    (error: unknown) => {
+      console.error("CodeEditor: the editor chunk failed to load", error);
+      return { default: CodeEditorLoadError };
+    }
+  )
+);
 
 export const CodeEditor = React.forwardRef<ReactCodeMirrorRef, CodeEditorProps>(
-  (
-    {
-      value,
-      onChange,
-      language = "plain",
-      readOnly = false,
-      minHeight = "8rem",
-      maxHeight,
-      className,
-      lineWrapping = false,
-      basicSetup,
-      extensions,
-      ...rest
-    },
-    ref
-  ) => {
-    const { resolvedTheme } = useTheme();
-    const [mounted, setMounted] = React.useState(false);
-
-    React.useEffect(() => {
-      setMounted(true);
-    }, []);
-
-    const allExtensions = React.useMemo(
-      () => [
-        ...languageExtension(language),
-        ...(lineWrapping ? [EditorView.lineWrapping] : []),
-        ...(extensions ?? []),
-      ],
-      [language, lineWrapping, extensions]
-    );
-
-    const mergedBasicSetup = React.useMemo(() => {
-      if (typeof basicSetup === "boolean") return basicSetup;
-      return { ...defaultBasicSetup, ...(basicSetup ?? {}) };
-    }, [basicSetup]);
-
-    if (!mounted) {
-      return (
-        <div
-          className={cn(
-            "rounded-md border border-input bg-muted/30 font-mono text-sm",
-            className
-          )}
-          style={{ minHeight }}
-          aria-hidden
+  (props, ref) => (
+    <React.Suspense
+      fallback={
+        <CodeEditorPlaceholder
+          className={props.className}
+          minHeight={props.minHeight}
         />
-      );
-    }
-
-    return (
-      <div
-        className={cn(
-          "overflow-hidden rounded-md border border-input bg-background text-sm",
-          "focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-0",
-          readOnly && "opacity-90",
-          className
-        )}
-      >
-        <CodeMirror
-          ref={ref}
-          value={value}
-          onChange={onChange}
-          theme={resolvedTheme === "dark" ? oneDark : "light"}
-          extensions={allExtensions}
-          basicSetup={mergedBasicSetup}
-          readOnly={readOnly}
-          editable={!readOnly}
-          minHeight={minHeight}
-          maxHeight={maxHeight}
-          {...rest}
-        />
-      </div>
-    );
-  }
+      }
+    >
+      <LazyCodeEditor ref={ref} {...props} />
+    </React.Suspense>
+  )
 );
 CodeEditor.displayName = "CodeEditor";

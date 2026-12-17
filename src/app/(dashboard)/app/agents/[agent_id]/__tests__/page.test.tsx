@@ -67,21 +67,66 @@ vi.mock("@/components/blocks/agent-phone-number-section", () => ({
   AgentPhoneNumberSection: () => null,
 }));
 vi.mock("@/components/blocks/add-tool-dialog", () => ({ AddToolDialog: () => null }));
+// The session dialogs are stand-ins that show what they were opened with:
+// which kind the start dialog was asked for, and how the one test dialog (a
+// chat that can take a voice call) was opened after it: in text, or in a call.
 vi.mock("@/components/blocks/start-session-dialog", () => ({
-  StartSessionDialog: () => null,
+  StartSessionDialog: (props: {
+    open: boolean;
+    kind: string;
+    onStart: (config: { promptArgs: Record<string, string>; userDefined: Record<string, unknown> }) => void;
+  }) =>
+    props.open ? (
+      <div data-testid="start-session-dialog" data-kind={props.kind}>
+        <button type="button" onClick={() => props.onStart({ promptArgs: {}, userDefined: {} })}>
+          Start session
+        </button>
+      </div>
+    ) : null,
 }));
 vi.mock("@/components/blocks/agent-chat-session-dialog", () => ({
-  AgentChatSessionDialog: () => null,
+  AgentChatSessionDialog: (props: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    agentId: string;
+    agentSpeaksFirst: boolean;
+    promptArgs: Record<string, string>;
+    userDefined: Record<string, unknown>;
+    startInCall?: boolean;
+  }) =>
+    props.open ? (
+      <div
+        data-testid="chat-session-dialog"
+        data-agent-id={props.agentId}
+        data-start-in-call={String(props.startInCall ?? false)}
+        data-agent-speaks-first={String(props.agentSpeaksFirst)}
+        data-session={JSON.stringify({ promptArgs: props.promptArgs, userDefined: props.userDefined })}
+      >
+        <button type="button" onClick={() => props.onOpenChange(false)}>
+          Close session
+        </button>
+      </div>
+    ) : null,
 }));
-vi.mock("@/components/blocks/agent-voice-session-dialog", () => ({
-  AgentVoiceSessionDialog: () => null,
-}));
-// Only the picker is replaced: `REALTIME_VOICES`, the list it offers and
-// `set_realtime_voice` accepts, is the real one.
+// Only the picker is replaced (by a stand-in that shows its value):
+// `REALTIME_VOICES`, the list it offers and `set_realtime_voice` accepts, is
+// the real one.
 vi.mock("@/components/blocks/realtime-voice-selector", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/components/blocks/realtime-voice-selector")>();
-  return { ...actual, RealtimeVoiceSelector: () => null };
+  return {
+    ...actual,
+    RealtimeVoiceSelector: (props: { value: string | null; onChange: (v: string | null) => void }) => (
+      <button
+        type="button"
+        data-testid="voice-picker"
+        data-value={props.value ?? ""}
+        onClick={() => props.onChange("marin")}
+      >
+        Pick Marin
+      </button>
+    ),
+  };
 });
 
 // --- API (the real stores sit on top of this) --------------------------------
@@ -156,7 +201,7 @@ import {
   useIntegrationTypesStore,
 } from "@/lib/stores/integrations-store";
 import { useMcpConnectionsStore } from "@/lib/stores/mcp-connections-store";
-import { useModelsStore } from "@/lib/stores/models-store";
+import { useModelDefaultsStore, useModelsStore } from "@/lib/stores/models-store";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { phoneNumbersActions, usePhoneNumbersStore } from "@/lib/stores/phone-numbers-store";
 import { useSchedulesStore } from "@/lib/stores/schedules-store";
@@ -236,6 +281,7 @@ beforeEach(() => {
   useAgentBuilderStore.getState().reset();
   useSchedulesStore.getState().reset();
   useModelsStore.getState().reset();
+  useModelDefaultsStore.setState({ defaults: null });
   useMcpConnectionsStore.getState().reset();
   useIntegrationsStore.getState().reset();
   useIntegrationTypesStore.getState().reset();
@@ -421,7 +467,8 @@ describe("/app/agents/[id] — the tools Aj can attach", () => {
     // data and 21,600 with the actions. With `available_tools` it was 89,900.
     // (5,200 and 16,600 before the MCP connection, realtime voice and
     // integration actions: they are 3,400 of the difference, the realtime
-    // voices and the longer note most of the rest.)
+    // voices and the longer note most of the rest.) With two models per
+    // agent (set_voice_model_id, `default_models`, the note): 7,068 and 22,795.
     expect(JSON.stringify(result.data).length).toBeLessThan(8_000);
     expect(sent.length).toBeLessThan(24_000);
   });
@@ -1750,6 +1797,7 @@ describe("/app/agents/[id] — Aj's set_realtime_voice page action", () => {
     llm("gpt-realtime", { is_realtime: true }),
     llm("gpt-3.5-turbo", { is_decommissioned: true }),
   ];
+  // Saved before `voice_model_id` existed: the voice row is in `model_id`.
   const VOICE_AGENT: ApiAgent = { ...SUPPORT, model_id: "gpt-realtime" };
   const draftVoice = () => useAgentBuilderStore.getState().form?.realtime_voice;
 
@@ -1760,14 +1808,14 @@ describe("/app/agents/[id] — Aj's set_realtime_voice page action", () => {
     await waitFor(() => expect(page.getData!().data.available_models).toHaveLength(2));
   }
 
-  it("shows Aj which models are realtime and the voices the picker offers", async () => {
+  it("shows Aj which models are voice models and the voices the picker offers", async () => {
     await renderWithModels();
 
     const { data, actions } = page.getData!();
     // The decommissioned model is left out, as before.
     expect(data.available_models).toEqual([
-      { model: "gpt-5", model_provider: "openai", is_realtime: false },
-      { model: "gpt-realtime", model_provider: "openai", is_realtime: true },
+      { model: "gpt-5", model_provider: "openai", kind: "messaging" },
+      { model: "gpt-realtime", model_provider: "openai", kind: "voice" },
     ]);
     expect(data.available_realtime_voices).toEqual(
       REALTIME_VOICES.map((v) => ({ value: v.id, description: v.description })),
@@ -1782,7 +1830,9 @@ describe("/app/agents/[id] — Aj's set_realtime_voice page action", () => {
       expect(JSON.stringify(schema.properties.value)).toContain(`"${voice.id}"`);
     }
     expect(actions.set_realtime_voice.description).toContain("Only changes the draft; call save.");
-    expect(actions.set_realtime_voice.description).toContain("not a realtime model");
+    // The voice no longer depends on the agent's model.
+    expect(actions.set_realtime_voice.description).toContain("whichever voice model the agent uses");
+    expect(actions.set_realtime_voice.description).not.toMatch(/realtime model|Rejected/);
   });
 
   it("sets the draft's realtime voice, and save stores it", async () => {
@@ -1803,6 +1853,7 @@ describe("/app/agents/[id] — Aj's set_realtime_voice page action", () => {
       saved: true,
       saved_fields: ["realtime_voice"],
     });
+    // The models did not change, so neither is sent, also for this older agent.
     expect(updateAgent).toHaveBeenCalledWith("a_support", { realtime_voice: "sage" });
   });
 
@@ -1848,62 +1899,47 @@ describe("/app/agents/[id] — Aj's set_realtime_voice page action", () => {
     expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
   });
 
-  it("rejects it when the draft's model is not a realtime model, and says what to do", async () => {
+  it("sets the voice of an agent on a text model too: every agent has a voice model", async () => {
+    serverSavesAgent({ ...SUPPORT, model_id: "gpt-5" });
     await renderWithModels({ ...SUPPORT, model_id: "gpt-5" });
 
     expect(await doPageAction("set_realtime_voice", { value: "sage" })).toEqual({
-      ok: false,
-      error:
-        'The draft\'s model "gpt-5" is not a realtime model, so it has no realtime voice. Nothing was changed. Set a realtime model first with set_model_id (a model with `is_realtime` true in `available_models`), then call this again.',
-    });
-    expect(await doPageAction("set_realtime_voice", { value: null })).toMatchObject({ ok: false });
-    expect(draftVoice()).toBeNull();
-    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
-  });
-
-  it("rejects it when the draft has no model, or one the dashboard does not list", async () => {
-    await renderWithModels(SUPPORT);
-
-    const noModel = await callAction("set_realtime_voice", { value: "sage" });
-    expect(noModel.ok).toBe(false);
-    expect(noModel.error).toContain("The draft has no model");
-    expect(noModel.error).toContain("set_model_id");
-
-    await doPageAction("set_model_id", { value: "gpt-made-up" });
-    const unlisted = await callAction("set_realtime_voice", { value: "sage" });
-    expect(unlisted.ok).toBe(false);
-    expect(unlisted.error).toContain('"gpt-made-up" is not a realtime model');
-    expect(draftVoice()).toBeNull();
-  });
-
-  it("follows a change of model made through the same handler, before a re-render", async () => {
-    await renderWithModels({ ...SUPPORT, model_id: "gpt-5" });
-
-    const handler = page.doAction!;
-    await handler("set_model_id", { value: "gpt-realtime" });
-    expect(await handler("set_realtime_voice", { value: "echo" })).toEqual({
       ok: true,
       changed: true,
-      realtime_voice: "echo",
+      realtime_voice: "sage",
     });
-    expect(draftVoice()).toBe("echo");
-    // And back: the voice is refused again once the draft is on a chat model.
-    await handler("set_model_id", { value: "gpt-5" });
-    expect(await handler("set_realtime_voice", { value: "ash" })).toMatchObject({ ok: false });
-    expect(draftVoice()).toBe("echo");
+    expect(draftVoice()).toBe("sage");
+    expect(await doPageAction("save", {})).toMatchObject({ ok: true, saved_fields: ["realtime_voice"] });
+    expect(updateAgent).toHaveBeenCalledWith("a_support", { realtime_voice: "sage" });
   });
 
-  it("does not call the model non-realtime when the models failed to load", async () => {
+  it("sets it when the draft has no model, or a messaging model the dashboard does not list", async () => {
+    await renderWithModels(SUPPORT);
+
+    expect(await doPageAction("set_realtime_voice", { value: "sage" })).toMatchObject({
+      ok: true,
+      changed: true,
+    });
+
+    await doPageAction("set_model_id", { value: "gpt-made-up" });
+    expect(await doPageAction("set_realtime_voice", { value: "ash" })).toMatchObject({
+      ok: true,
+      changed: true,
+    });
+    expect(draftVoice()).toBe("ash");
+  });
+
+  it("does not depend on the models list, which may have failed to load", async () => {
     await renderWithModels();
     act(() => useModelsStore.getState().reset());
     listModels.mockRejectedValue(new Error("Network down"));
 
     expect(await doPageAction("set_realtime_voice", { value: "sage" })).toEqual({
-      ok: false,
-      error:
-        'The list of models could not be loaded (Network down), so it cannot be checked that "gpt-realtime" is a realtime model. Nothing was changed; try again.',
+      ok: true,
+      changed: true,
+      realtime_voice: "sage",
     });
-    expect(draftVoice()).toBeNull();
+    expect(draftVoice()).toBe("sage");
   });
 });
 
@@ -2363,8 +2399,9 @@ describe("/app/agents/[id] — the phone numbers Aj sees", () => {
     expect(note).toContain("`phone_numbers` are the numbers that answer calls for this agent");
     expect(note).toContain("not part of the draft");
     expect(note).toContain(
-      "set_phone_number_agent, which takes effect at once and needs the saved agent to be on a realtime model",
+      "set_phone_number_agent, which takes effect at once; any agent can answer calls.",
     );
+    expect(note).not.toMatch(/realtime model/);
   });
 
   it("shows a number attached or detached elsewhere at once, without touching the draft", async () => {
@@ -2551,7 +2588,8 @@ describe("/app/agents/[id] — the size of the page state", () => {
     // the 10 voices 520, 2 phone numbers 476, and the ids and flags. The
     // other 9,677 are a 1,500-character prompt, five attached tools with
     // their descriptions, 14 models, five filesystems and the note. With
-    // the actions (get_page_data) it is 29,009.
+    // the actions (get_page_data) it is 29,009. With two models per agent
+    // (set_voice_model_id, `default_models`, the note): 14,413 and 30,140.
     expect(sizeOf(data.available_mcp_connections)).toBeLessThan(2_000);
     expect(sizeOf(data.available_integrations)).toBeLessThan(1_800);
     expect(sizeOf(data.phone_numbers)).toBeLessThan(600);
@@ -2589,7 +2627,8 @@ describe("/app/agents/[id] — the size of the page state", () => {
 
     // Measured 2026-12-16: the added fields are 25,119 characters at their
     // largest (50 MCP connections 14,245, 50 integrations 9,253) and the
-    // whole state 34,954, where the API rows behind them are over 3 MB.
+    // whole state 34,954 (35,223 with two models per agent), where the API
+    // rows behind them are over 3 MB.
     expect(sizeOf(data.available_mcp_connections)).toBeLessThan(16_000);
     expect(sizeOf(data.available_integrations)).toBeLessThan(10_500);
     expect(addedSize(data)).toBeLessThan(28_000);
@@ -2612,5 +2651,566 @@ describe("/app/agents/[id] — the size of the page state", () => {
       expect(row.selected_tool_names.length).toBeLessThanOrEqual(135);
       expect(row.selected_tool_names).toMatch(/ and \d+ more$/);
     }
+  });
+});
+
+// --- Two models per agent --------------------------------------------------------
+
+describe("/app/agents/[id] — the Messaging model and Voice model selectors", () => {
+  const MODELS = [
+    llm("gpt-4.1"),
+    llm("gpt-5"),
+    llm("claude-sonnet", { model_provider: "anthropic" }),
+    llm("gpt-realtime-2.1", { is_realtime: true }),
+    llm("gpt-realtime-mini", { is_realtime: true }),
+    llm("gpt-3.5-turbo", { is_decommissioned: true }),
+    llm("gpt-realtime-old", { is_realtime: true, is_decommissioned: true }),
+  ];
+  const DEFAULTS = { model_id: "gpt-4.1", voice_model_id: "gpt-realtime-2.1" };
+  const TEXT_AGENT: ApiAgent = { ...SUPPORT, model_id: "gpt-5" };
+  const draft = () => useAgentBuilderStore.getState().form!;
+
+  async function renderBuilder(
+    agent: ApiAgent = TEXT_AGENT,
+    // null: an API that does not send `defaults` yet.
+    defaults: typeof DEFAULTS | null = DEFAULTS,
+  ) {
+    listAgents.mockResolvedValue({ agents: [agent] });
+    listModels.mockResolvedValue(defaults ? { models: MODELS, defaults } : { models: MODELS });
+    serverSavesAgent(agent);
+    await renderPage();
+    await waitFor(() => expect(useModelsStore.getState().loaded).toBe(true));
+  }
+
+  const messagingSelect = () => screen.getByRole("combobox", { name: "Messaging model" });
+  const voiceSelect = () => screen.getByRole("combobox", { name: "Voice model" });
+
+  /** Opens a selector and returns the text of its options, in order. */
+  async function optionsOf(trigger: HTMLElement) {
+    fireEvent.click(trigger);
+    await screen.findAllByRole("option");
+    return screen.getAllByRole("option").map((o) => o.textContent);
+  }
+
+  /** Picks the option whose text starts with `label` in the selector that is open. */
+  async function pick(label: string) {
+    const option = screen
+      .getAllByRole("option")
+      .find((o) => (o.textContent ?? "").startsWith(label));
+    if (!option) throw new Error(`no option starting with "${label}"`);
+    // base-ui only commits a click on the highlighted option; hover first.
+    fireEvent.mouseMove(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(0));
+  }
+
+  it("lists the models that are not voice models under Messaging model", async () => {
+    await renderBuilder();
+
+    expect(messagingSelect()).toHaveTextContent("gpt-5");
+    expect(await optionsOf(messagingSelect())).toEqual([
+      "gpt-4.1 (openai)",
+      "gpt-5 (openai)",
+      "claude-sonnet (anthropic)",
+    ]);
+  });
+
+  it("lists the platform default first and then the voice models under Voice model", async () => {
+    await renderBuilder();
+
+    // No voice model of its own: the platform default, named.
+    expect(voiceSelect()).toHaveTextContent("Default (gpt-realtime-2.1)");
+    expect(await optionsOf(voiceSelect())).toEqual([
+      "Default (gpt-realtime-2.1)",
+      "gpt-realtime-2.1 (openai)",
+      "gpt-realtime-mini (openai)",
+    ]);
+  });
+
+  it("says just 'Default' while the API does not name its defaults", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: null }, null);
+
+    expect(useModelDefaultsStore.getState().defaults).toBeNull();
+    // "Default" with no model in brackets (the trigger also holds its arrow).
+    expect(messagingSelect()).toHaveTextContent(/^Default(?! \()/);
+    expect(voiceSelect()).toHaveTextContent(/^Default(?! \()/);
+    expect(await optionsOf(voiceSelect())).toEqual([
+      "Default",
+      "gpt-realtime-2.1 (openai)",
+      "gpt-realtime-mini (openai)",
+    ]);
+    // Both sessions can still be started.
+    expect(screen.getByRole("button", { name: "Chat" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Voice call" })).toBeEnabled();
+  });
+
+  it("names the default messaging model for an agent that has none", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: null });
+    expect(messagingSelect()).toHaveTextContent("Default (gpt-4.1)");
+  });
+
+  it("saves a picked voice model as voice_model_id, and the default as null", async () => {
+    await renderBuilder();
+
+    await optionsOf(voiceSelect());
+    await pick("gpt-realtime-mini");
+    expect(draft().voice_model_id).toBe("gpt-realtime-mini");
+    expect(draft().model_id).toBe("gpt-5");
+    expect(voiceSelect()).toHaveTextContent("gpt-realtime-mini");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateAgent).toHaveBeenCalledTimes(1));
+    expect(updateAgent).toHaveBeenLastCalledWith("a_support", { voice_model_id: "gpt-realtime-mini" });
+    await waitFor(() => expect(useAgentBuilderStore.getState().isDirty()).toBe(false));
+
+    // Back to the platform default.
+    await optionsOf(voiceSelect());
+    await pick("Default");
+    expect(draft().voice_model_id).toBeNull();
+    expect(voiceSelect()).toHaveTextContent("Default (gpt-realtime-2.1)");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateAgent).toHaveBeenCalledTimes(2));
+    expect(updateAgent).toHaveBeenLastCalledWith("a_support", { voice_model_id: null });
+  });
+
+  it("saves a picked messaging model as model_id, leaving the voice model alone", async () => {
+    await renderBuilder({ ...TEXT_AGENT, voice_model_id: "gpt-realtime-mini" });
+
+    await optionsOf(messagingSelect());
+    await pick("claude-sonnet");
+    expect(draft().model_id).toBe("claude-sonnet");
+    expect(draft().voice_model_id).toBe("gpt-realtime-mini");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateAgent).toHaveBeenCalledTimes(1));
+    expect(updateAgent).toHaveBeenCalledWith("a_support", { model_id: "claude-sonnet" });
+  });
+
+  it("hides decommissioned models in both selectors, and shows no warning", async () => {
+    await renderBuilder({ ...TEXT_AGENT, voice_model_id: "gpt-realtime-mini" });
+
+    expect((await optionsOf(messagingSelect())).join("|")).not.toMatch(/gpt-3\.5-turbo|decommissioned/);
+    await pick("gpt-5");
+    expect((await optionsOf(voiceSelect())).join("|")).not.toMatch(/gpt-realtime-old|decommissioned/);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps a decommissioned messaging model as the current value, labelled, with the warning", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: "gpt-3.5-turbo" });
+
+    expect(messagingSelect()).toHaveTextContent("gpt-3.5-turbo");
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("gpt-3.5-turbo has been shut down by its provider.");
+    expect(alert).toHaveTextContent("choose another messaging model");
+    expect(await optionsOf(messagingSelect())).toEqual([
+      "gpt-4.1 (openai)",
+      "gpt-5 (openai)",
+      "claude-sonnet (anthropic)",
+      "gpt-3.5-turbo (openai, decommissioned)",
+    ]);
+    // Moving off it removes the warning, and the dead model from the list.
+    await pick("gpt-5");
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect((await optionsOf(messagingSelect())).join("|")).not.toContain("gpt-3.5-turbo");
+  });
+
+  it("keeps a decommissioned voice model as the current value, labelled, with the warning", async () => {
+    await renderBuilder({ ...TEXT_AGENT, voice_model_id: "gpt-realtime-old" });
+
+    expect(voiceSelect()).toHaveTextContent("gpt-realtime-old");
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("gpt-realtime-old has been shut down by its provider.");
+    expect(alert).toHaveTextContent("Voice calls with this agent fail until you choose another voice model.");
+    expect(await optionsOf(voiceSelect())).toEqual([
+      "Default (gpt-realtime-2.1)",
+      "gpt-realtime-2.1 (openai)",
+      "gpt-realtime-mini (openai)",
+      "gpt-realtime-old (openai, decommissioned)",
+    ]);
+    await pick("Default");
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect((await optionsOf(voiceSelect())).join("|")).not.toContain("gpt-realtime-old");
+  });
+
+  it("shows the voice picker under the voice model for an agent on a text model, and no realtime banner", async () => {
+    await renderBuilder({ ...TEXT_AGENT, realtime_voice: "sage" });
+
+    const picker = screen.getByTestId("voice-picker");
+    expect(picker).toHaveAttribute("data-value", "sage");
+    // Under the Voice model selector, in the same section.
+    expect(
+      voiceSelect().compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(picker);
+    expect(draft().realtime_voice).toBe("marin");
+
+    expect(screen.queryByText(/This is a realtime model/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/only available through voice/)).not.toBeInTheDocument();
+    expect(screen.queryByText("LLM that powers this agent.")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The model that answers in text and the model that runs voice calls. Every agent can do both.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  describe("an agent saved before it had a voice model (voice row in model_id)", () => {
+    const LEGACY: ApiAgent = { ...SUPPORT, model_id: "gpt-realtime-mini" };
+
+    it("shows its voice row under Voice model and the default under Messaging model, without unsaved changes", async () => {
+      await renderBuilder(LEGACY);
+
+      expect(voiceSelect()).toHaveTextContent("gpt-realtime-mini");
+      expect(messagingSelect()).toHaveTextContent("Default (gpt-4.1)");
+      // The voice row is not offered as a messaging model.
+      expect((await optionsOf(messagingSelect())).join("|")).not.toContain("realtime");
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+      expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+      expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(updateAgent).not.toHaveBeenCalled();
+      // Aj sees the same two models.
+      expect(page.getData!().data).toMatchObject({
+        is_dirty: false,
+        draft: { model_id: null, voice_model_id: "gpt-realtime-mini" },
+      });
+    });
+
+    it("sends both models when the messaging model is changed, so the voice model is kept", async () => {
+      await renderBuilder(LEGACY);
+
+      await optionsOf(messagingSelect());
+      await pick("gpt-5");
+      expect(voiceSelect()).toHaveTextContent("gpt-realtime-mini");
+
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(updateAgent).toHaveBeenCalledTimes(1));
+      expect(updateAgent).toHaveBeenCalledWith("a_support", {
+        model_id: "gpt-5",
+        voice_model_id: "gpt-realtime-mini",
+      });
+      await waitFor(() => expect(useAgentBuilderStore.getState().isDirty()).toBe(false));
+      expect(messagingSelect()).toHaveTextContent("gpt-5");
+      expect(voiceSelect()).toHaveTextContent("gpt-realtime-mini");
+    });
+
+    it("sends both models when the voice model is changed, so the old row leaves model_id", async () => {
+      await renderBuilder(LEGACY);
+
+      await optionsOf(voiceSelect());
+      await pick("Default");
+
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(updateAgent).toHaveBeenCalledTimes(1));
+      expect(updateAgent).toHaveBeenCalledWith("a_support", {
+        model_id: "gpt-4.1",
+        voice_model_id: null,
+      });
+    });
+
+    it("tells Aj both fields were saved", async () => {
+      await renderBuilder(LEGACY);
+
+      expect(await doPageAction("set_model_id", { value: "gpt-5" })).toEqual({ ok: true });
+      expect(await doPageAction("save", {})).toEqual({
+        ok: true,
+        saved: true,
+        saved_fields: ["model_id", "voice_model_id"],
+      });
+      expect(updateAgent).toHaveBeenCalledWith("a_support", {
+        model_id: "gpt-5",
+        voice_model_id: "gpt-realtime-mini",
+      });
+    });
+  });
+});
+
+describe("/app/agents/[id] — Chat and Voice call are both offered", () => {
+  const MODELS = [llm("gpt-5"), llm("gpt-realtime", { is_realtime: true })];
+
+  async function renderBuilder(agent: ApiAgent) {
+    listAgents.mockResolvedValue({ agents: [agent] });
+    listModels.mockResolvedValue({ models: MODELS });
+    await renderPage();
+    await waitFor(() => expect(useModelsStore.getState().loaded).toBe(true));
+  }
+
+  it.each([
+    ["on a text model", { ...SUPPORT, model_id: "gpt-5" }],
+    ["with a voice row in model_id", { ...SUPPORT, model_id: "gpt-realtime" }],
+    ["with both models", { ...SUPPORT, model_id: "gpt-5", voice_model_id: "gpt-realtime" }],
+    ["with no model at all", { ...SUPPORT, model_id: null }],
+  ] as Array<[string, ApiAgent]>)("shows both buttons for an agent %s", async (_label, agent) => {
+    await renderBuilder(agent);
+
+    expect(screen.getByRole("button", { name: "Chat" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Voice call" })).toBeEnabled();
+    expect(screen.queryByTestId("start-session-dialog")).not.toBeInTheDocument();
+  });
+
+  it("starts a chat from the Chat button: the kind is what was clicked, not the model", async () => {
+    // An agent whose model_id is a voice row used to get "Voice call" only.
+    await renderBuilder({ ...SUPPORT, model_id: "gpt-realtime" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(screen.getByTestId("start-session-dialog")).toHaveAttribute("data-kind", "chat");
+
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    const dialog = await screen.findByTestId("chat-session-dialog");
+    expect(dialog).toHaveAttribute("data-agent-id", "a_support");
+    // A text chat: no call until the user asks for one in the chat.
+    expect(dialog).toHaveAttribute("data-start-in-call", "false");
+    expect(screen.queryByTestId("start-session-dialog")).not.toBeInTheDocument();
+  });
+
+  it("Voice call opens the same chat dialog straight into a call, also for an agent on a text model", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: "gpt-5", agent_speaks_first: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice call" }));
+    expect(screen.getByTestId("start-session-dialog")).toHaveAttribute("data-kind", "voice");
+
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    // The chat dialog, told to start a call; there is no separate voice dialog.
+    const dialog = await screen.findByTestId("chat-session-dialog");
+    expect(screen.getAllByTestId("chat-session-dialog")).toHaveLength(1);
+    expect(dialog).toHaveAttribute("data-agent-id", "a_support");
+    expect(dialog).toHaveAttribute("data-start-in-call", "true");
+    // It gets the session's arguments and the agent's settings like a chat does.
+    expect(dialog).toHaveAttribute("data-agent-speaks-first", "true");
+    expect(dialog).toHaveAttribute(
+      "data-session",
+      JSON.stringify({ promptArgs: {}, userDefined: {} }),
+    );
+    expect(screen.queryByTestId("start-session-dialog")).not.toBeInTheDocument();
+  });
+
+  it("opens in text again when Chat is clicked after a voice call was closed", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: "gpt-5" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice call" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    expect(await screen.findByTestId("chat-session-dialog")).toHaveAttribute(
+      "data-start-in-call",
+      "true",
+    );
+    // Closing unmounts the dialog (and with it the call: see the dialog's own tests).
+    fireEvent.click(screen.getByRole("button", { name: "Close session" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("chat-session-dialog")).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    expect(await screen.findByTestId("chat-session-dialog")).toHaveAttribute(
+      "data-start-in-call",
+      "false",
+    );
+  });
+
+  it("disables both while there are unsaved changes", async () => {
+    await renderBuilder({ ...SUPPORT, model_id: "gpt-5" });
+
+    act(() => useAgentBuilderStore.getState().setField("prompt", "Changed."));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Chat" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Voice call" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Chat" }).parentElement).toHaveAttribute(
+      "title",
+      "Save changes to start a session",
+    );
+  });
+});
+
+describe("/app/agents/[id] — Aj's two models: set_model_id and set_voice_model_id", () => {
+  const MODELS = [
+    llm("gpt-5"),
+    llm("claude-sonnet", { model_provider: "anthropic" }),
+    llm("gpt-realtime-2.1", { is_realtime: true }),
+    llm("gpt-realtime-mini", { is_realtime: true }),
+    llm("gpt-realtime-old", { is_realtime: true, is_decommissioned: true }),
+  ];
+  const DEFAULTS = { model_id: "gpt-5", voice_model_id: "gpt-realtime-2.1" };
+  const AGENT: ApiAgent = { ...SUPPORT, model_id: "gpt-5" };
+  const draft = () => useAgentBuilderStore.getState().form!;
+
+  async function renderBuilder(
+    agent: ApiAgent = AGENT,
+    // null: an API that does not send `defaults` yet.
+    defaults: typeof DEFAULTS | null = DEFAULTS,
+  ) {
+    listAgents.mockResolvedValue({ agents: [agent] });
+    listModels.mockResolvedValue(defaults ? { models: MODELS, defaults } : { models: MODELS });
+    serverSavesAgent(agent);
+    await renderPage();
+    await waitFor(() => expect(page.getData!().data.available_models).toHaveLength(4));
+  }
+
+  it("shows Aj both models of the draft, the platform defaults and which model is which", async () => {
+    await renderBuilder({ ...AGENT, voice_model_id: "gpt-realtime-mini" });
+
+    const { data, actions } = page.getData!();
+    expect(data.draft).toMatchObject({ model_id: "gpt-5", voice_model_id: "gpt-realtime-mini" });
+    expect(data.default_models).toEqual(DEFAULTS);
+    expect(data.available_models).toEqual([
+      { model: "gpt-5", model_provider: "openai", kind: "messaging" },
+      { model: "claude-sonnet", model_provider: "anthropic", kind: "messaging" },
+      { model: "gpt-realtime-2.1", model_provider: "openai", kind: "voice" },
+      { model: "gpt-realtime-mini", model_provider: "openai", kind: "voice" },
+    ]);
+    const note = String(data.note);
+    expect(note).toContain("`draft.model_id` is the messaging model");
+    expect(note).toContain("`draft.voice_model_id` the voice model");
+    expect(note).toContain("null in either means the platform default");
+
+    // The two actions sit side by side and say which model each one is.
+    const keys = Object.keys(actions);
+    expect(keys.indexOf("set_voice_model_id")).toBe(keys.indexOf("set_model_id") + 1);
+    expect(actions.set_model_id.description).toContain("messaging model (`draft.model_id`)");
+    expect(actions.set_model_id.description).toContain("set_voice_model_id");
+    expect(actions.set_voice_model_id.description).toContain("voice model (`draft.voice_model_id`)");
+    expect(actions.set_voice_model_id.description).toContain("Only changes the draft; call save.");
+    const schema = JSON.parse(JSON.stringify(actions.set_voice_model_id.argsSchema));
+    expect(schema.required).toEqual(["value"]);
+    expect(schema.additionalProperties).toBe(false);
+    expect(JSON.stringify(schema.properties.value)).toContain("null");
+    expect(JSON.stringify(page.getData!())).not.toMatch(/is_realtime|realtime model/);
+  });
+
+  it("has no defaults to show on an API that does not send them", async () => {
+    await renderBuilder(AGENT, null);
+    expect(page.getData!().data.default_models).toBeNull();
+    expect(page.getData!().data.draft).toMatchObject({ model_id: "gpt-5", voice_model_id: null });
+  });
+
+  it("sets the draft's voice model, and save stores it", async () => {
+    await renderBuilder();
+
+    expect(await doPageAction("set_voice_model_id", { value: "gpt-realtime-mini" })).toEqual({
+      ok: true,
+      changed: true,
+      voice_model_id: "gpt-realtime-mini",
+    });
+    expect(draft().voice_model_id).toBe("gpt-realtime-mini");
+    expect(draft().model_id).toBe("gpt-5");
+    await waitFor(() => expect(page.getData!().data.is_dirty).toBe(true));
+    // The selector a person uses shows what Aj did.
+    expect(screen.getByRole("combobox", { name: "Voice model" })).toHaveTextContent(
+      "gpt-realtime-mini",
+    );
+
+    expect(await doPageAction("save", {})).toEqual({
+      ok: true,
+      saved: true,
+      saved_fields: ["voice_model_id"],
+    });
+    expect(updateAgent).toHaveBeenCalledWith("a_support", { voice_model_id: "gpt-realtime-mini" });
+  });
+
+  it("takes null for the platform default, and saves it as null", async () => {
+    await renderBuilder({ ...AGENT, voice_model_id: "gpt-realtime-mini" });
+
+    expect(await doPageAction("set_voice_model_id", { value: null })).toEqual({
+      ok: true,
+      changed: true,
+      voice_model_id: null,
+    });
+    expect(await doPageAction("set_voice_model_id", { value: null })).toEqual({
+      ok: true,
+      changed: false,
+      voice_model_id: null,
+    });
+    expect(draft().voice_model_id).toBeNull();
+
+    expect(await doPageAction("save", {})).toMatchObject({ ok: true, saved_fields: ["voice_model_id"] });
+    expect(updateAgent).toHaveBeenCalledWith("a_support", { voice_model_id: null });
+  });
+
+  it("rejects a messaging model, a model that does not exist and a call without a value", async () => {
+    await renderBuilder();
+
+    expect(await doPageAction("set_voice_model_id", { value: "claude-sonnet" })).toEqual({
+      ok: false,
+      error:
+        '"claude-sonnet" is a messaging model, not a voice model. Nothing was changed. `value` must be a model with kind "voice" in `available_models`, or null for the platform default. A messaging model is set with set_model_id.',
+    });
+    expect(await doPageAction("set_voice_model_id", { value: "gpt-made-up" })).toEqual({
+      ok: false,
+      error:
+        '"gpt-made-up" is not a model the platform has. Nothing was changed. `value` must be a model with kind "voice" in `available_models`, or null for the platform default.',
+    });
+    for (const args of [{}, { value: "" }, { value: 3 }, { value: "gpt-realtime-mini", extra: true }]) {
+      expect(await doPageAction("set_voice_model_id", args)).toMatchObject({ ok: false });
+    }
+    expect(draft().voice_model_id).toBeNull();
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("rejects a voice model that has been shut down, unless it is the saved one", async () => {
+    await renderBuilder();
+    const refused = await callAction("set_voice_model_id", { value: "gpt-realtime-old" });
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain('"gpt-realtime-old" has been shut down by its provider');
+    expect(draft().voice_model_id).toBeNull();
+  });
+
+  it("lets a shut-down voice model that is the saved one be put back", async () => {
+    await renderBuilder({ ...AGENT, voice_model_id: "gpt-realtime-old" });
+    await doPageAction("set_voice_model_id", { value: null });
+    expect(await doPageAction("set_voice_model_id", { value: "gpt-realtime-old" })).toEqual({
+      ok: true,
+      changed: true,
+      voice_model_id: "gpt-realtime-old",
+    });
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+  });
+
+  it("does not call a model 'not a voice model' when the models failed to load", async () => {
+    await renderBuilder();
+    act(() => useModelsStore.getState().reset());
+    listModels.mockRejectedValue(new Error("Network down"));
+
+    expect(await doPageAction("set_voice_model_id", { value: "gpt-realtime-mini" })).toEqual({
+      ok: false,
+      error:
+        'The list of models could not be loaded (Network down), so it cannot be checked that "gpt-realtime-mini" is a voice model. Nothing was changed; try again.',
+    });
+    // The default needs no list.
+    expect(await doPageAction("set_voice_model_id", { value: null })).toMatchObject({ ok: true });
+  });
+
+  it("refuses a voice model as the messaging model, and says which action takes it", async () => {
+    await renderBuilder();
+
+    expect(await doPageAction("set_model_id", { value: "gpt-realtime-mini" })).toEqual({
+      ok: false,
+      error:
+        '"gpt-realtime-mini" is a voice model, so it cannot be the messaging model. Nothing was changed. Set it as the voice model with set_voice_model_id; set_model_id takes a model with kind "messaging" in `available_models`.',
+    });
+    expect(draft().model_id).toBe("gpt-5");
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+
+    // A messaging model is set as before.
+    expect(await doPageAction("set_model_id", { value: "claude-sonnet" })).toEqual({ ok: true });
+    expect(draft().model_id).toBe("claude-sonnet");
+  });
+
+  it("sets both models through the same handler, before a re-render", async () => {
+    await renderBuilder();
+
+    const handler = page.doAction!;
+    await handler("set_model_id", { value: "claude-sonnet" });
+    await handler("set_voice_model_id", { value: "gpt-realtime-mini" });
+    await handler("set_realtime_voice", { value: "echo" });
+    expect(await handler("save", {})).toEqual({
+      ok: true,
+      saved: true,
+      saved_fields: ["realtime_voice", "model_id", "voice_model_id"],
+    });
+    expect(updateAgent).toHaveBeenCalledWith("a_support", {
+      model_id: "claude-sonnet",
+      voice_model_id: "gpt-realtime-mini",
+      realtime_voice: "echo",
+    });
   });
 });

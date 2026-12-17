@@ -27,6 +27,7 @@ vi.mock("sonner", () => ({
 const listTools = vi.fn();
 const deleteTool = vi.fn();
 const listAgents = vi.fn();
+const listPds = vi.fn();
 vi.mock("@/lib/api/tools", () => ({
   toolsApi: {
     list: (...a: unknown[]) => listTools(...a),
@@ -37,7 +38,7 @@ vi.mock("@/lib/api/agents", () => ({
   agentsApi: { list: (...a: unknown[]) => listAgents(...a) },
 }));
 vi.mock("@/lib/api/parameter-definitions", () => ({
-  pdApi: { list: async () => ({ parameter_definitions: [] }) },
+  pdApi: { list: (...a: unknown[]) => listPds(...a) },
 }));
 vi.mock("@/lib/api/stages", () => ({
   stagesApi: { list: async () => ({ stages: [] }) },
@@ -125,7 +126,7 @@ async function openDeleteDialog(...toolNames: string[]) {
 }
 
 beforeEach(() => {
-  for (const m of [router.push, toastSuccess, toastError, listTools, deleteTool, listAgents]) {
+  for (const m of [router.push, toastSuccess, toastError, listTools, deleteTool, listAgents, listPds]) {
     m.mockReset();
   }
   for (const store of [useToolsStore, useAgentsStore, usePdStore, useStagesStore, useModelsStore]) {
@@ -135,6 +136,55 @@ beforeEach(() => {
   useOrgStore.setState({ activeOrgId: "o1" });
   listTools.mockResolvedValue({ tools: [WEATHER, ORDERS, UNUSED] });
   listAgents.mockResolvedValue({ agents: [SUPPORT, SALES, OTHER] });
+  listPds.mockResolvedValue({ parameter_definitions: [] });
+});
+
+describe("/app/tools page — loading", () => {
+  const CITY_PD = {
+    pd_id: "pd_weather",
+    org_id: "o1",
+    schema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    created_at: 1,
+    updated_at: 1,
+  };
+
+  it("asks for every list it reads: tools, parameter definitions, stages and agents", async () => {
+    await renderPage();
+    expect(listTools).toHaveBeenCalledTimes(1);
+    expect(listPds).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(useStagesStore.getState().loaded).toBe(true));
+    await waitFor(() => expect(useAgentsStore.getState().loaded).toBe(true));
+  });
+
+  it("keeps the table's skeleton until the parameter definitions are in, then shows full signatures", async () => {
+    listTools.mockResolvedValue({ tools: [{ ...WEATHER, pd_id: "pd_weather" }] });
+    let answerPds!: (v: unknown) => void;
+    listPds.mockReturnValue(new Promise((resolve) => (answerPds = resolve)));
+
+    render(<ToolsPage />);
+    // The tools are in memory, their signatures are not: no half-drawn row.
+    await waitFor(() => expect(useToolsStore.getState().loaded).toBe(true));
+    expect(usePdStore.getState().loaded).toBe(false);
+    expect(screen.queryByText("get_weather")).not.toBeInTheDocument();
+    expect(screen.queryByText("No tools yet")).not.toBeInTheDocument();
+
+    answerPds({ parameter_definitions: [CITY_PD] });
+    expect(await screen.findByText("get_weather")).toBeInTheDocument();
+    expect(rowOf("get_weather")).toHaveTextContent("get_weather(city)");
+  });
+
+  it("shows the rows and the error when the parameter definitions cannot load", async () => {
+    listPds.mockRejectedValue(new Error("API error 500"));
+
+    render(<ToolsPage />);
+
+    expect(await screen.findByText("API error 500")).toBeInTheDocument();
+    expect(await screen.findByText("get_weather")).toBeInTheDocument();
+  });
 });
 
 describe("/app/tools page — deleting a tool", () => {

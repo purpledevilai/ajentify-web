@@ -18,6 +18,8 @@ export const useSresStore = createListStore<
     const orgId = useOrgStore.getState().activeOrgId ?? undefined;
     return (await sresApi.list(orgId)).sres;
   },
+  // Requested alongside the SREs, not before them (see `dependencies` in
+  // store-factory.ts): an SRE's output schema is a parameter definition.
   dependencies: [{ ensureLoaded: () => usePdStore.getState().ensureLoaded() }],
 });
 

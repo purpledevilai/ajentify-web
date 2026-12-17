@@ -17,6 +17,8 @@ export const useToolsStore = createListStore<ApiTool, "tool_id">({
     const orgId = useOrgStore.getState().activeOrgId ?? undefined;
     return (await toolsApi.list(orgId)).tools;
   },
+  // Requested alongside the tools, not before them (see `dependencies` in
+  // store-factory.ts): a tool's signature is read from its parameter definition.
   dependencies: [{ ensureLoaded: () => usePdStore.getState().ensureLoaded() }],
 });
 

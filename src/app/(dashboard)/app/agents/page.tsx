@@ -38,6 +38,8 @@ export default function AgentsPage() {
   const error = useAgentsStore((s) => s.error);
   const ensureLoaded = useAgentsStore((s) => s.ensureLoaded);
   const tools = useToolsStore((s) => s.data);
+  const toolsPending = useToolsStore((s) => !s.loaded && !s.error);
+  const ensureToolsLoaded = useToolsStore((s) => s.ensureLoaded);
   const stages = useStagesStore((s) => s.data);
   const ensureStagesLoaded = useStagesStore((s) => s.ensureLoaded);
 
@@ -51,15 +53,20 @@ export default function AgentsPage() {
   });
 
   useEffect(() => {
-    // Agents store already declares tools as a dependency, so calling
-    // ensureLoaded() warms both. Stages aren't a dependency of agents
-    // (agents render without them) but we need them resolved to render
-    // the Stage column with human-readable names.
+    // The page asks for each list it reads. The rows appear as soon as the
+    // agents arrive: the store no longer waits for its dependencies, so the
+    // tools (named in the Tools column's menu) and the stages (named in the
+    // Stage column) are requested alongside and fill in when they land.
     if (orgId) {
-      ensureLoaded();
+      // Its own failure is shown from the store (`error`). The promise also
+      // rejects when a dependency (tools, models) fails; the rows do not
+      // depend on that.
+      ensureLoaded().catch(() => undefined);
+      // Best effort: the menu falls back to ids when the tools cannot load.
+      ensureToolsLoaded().catch(() => undefined);
       ensureStagesLoaded();
     }
-  }, [orgId, ensureLoaded, ensureStagesLoaded]);
+  }, [orgId, ensureLoaded, ensureToolsLoaded, ensureStagesLoaded]);
 
   // Warm the shared builder page chunk once — same module for every agent id.
   useEffect(() => {
@@ -276,7 +283,9 @@ export default function AgentsPage() {
         sortable: true,
         sortValue: (a) => a.tools?.length ?? 0,
         width: "120px",
-        cell: (a) => <ToolsCell agent={a} toolsById={toolsById} />,
+        cell: (a) => (
+          <ToolsCell agent={a} toolsById={toolsById} toolsPending={toolsPending} />
+        ),
       },
       {
         id: "updated_at",
@@ -294,7 +303,7 @@ export default function AgentsPage() {
         ),
       },
     ],
-    [toolsById, stagesById]
+    [toolsById, toolsPending, stagesById]
   );
 
   const bulkActions = useMemo<BulkAction<ApiAgent>[]>(
@@ -407,9 +416,12 @@ export default function AgentsPage() {
 function ToolsCell({
   agent,
   toolsById,
+  toolsPending,
 }: {
   agent: ApiAgent;
   toolsById: Map<string, ApiTool>;
+  /** The tools list has not arrived yet: a missing tool is not unknown, only not here. */
+  toolsPending: boolean;
 }) {
   const ids = agent.tools ?? [];
   const count = ids.length;
@@ -447,7 +459,7 @@ function ToolsCell({
                 className="text-muted-foreground px-2 py-1 font-mono text-xs italic"
                 title={id}
               >
-                unknown ({id.slice(0, 8)}…)
+                {toolsPending ? "Loading…" : `unknown (${id.slice(0, 8)}…)`}
               </div>
             );
           }

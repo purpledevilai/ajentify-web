@@ -43,6 +43,11 @@ export default function ToolsPage() {
   const error = useToolsStore((s) => s.error);
   const ensureLoaded = useToolsStore((s) => s.ensureLoaded);
   const paramDefs = usePdStore((s) => s.data);
+  // A row shows its tool's signature, which is read from the parameter
+  // definitions. The tools list no longer waits for them, so the table does.
+  const pdsLoaded = usePdStore((s) => s.loaded);
+  const pdsLoading = usePdStore((s) => s.loading);
+  const pdsError = usePdStore((s) => s.error);
   const ensurePds = usePdStore((s) => s.ensureLoaded);
   const stages = useStagesStore((s) => s.data);
   const ensureStagesLoaded = useStagesStore((s) => s.ensureLoaded);
@@ -157,8 +162,9 @@ export default function ToolsPage() {
 
   useEffect(() => {
     if (orgId) {
-      ensureLoaded();
-      ensurePds();
+      // Failures are shown from the stores (`error`, `pdsError`).
+      ensureLoaded().catch(() => undefined);
+      ensurePds().catch(() => undefined);
       ensureStagesLoaded();
       // Best effort: the dialog has neutral copy for when this has not landed.
       ensureAgents().catch(() => undefined);
@@ -345,7 +351,9 @@ export default function ToolsPage() {
           </>
         }
       />
-      {error && <p className="text-destructive text-sm">{error}</p>}
+      {(error ?? pdsError) && (
+        <p className="text-destructive text-sm">{error ?? pdsError}</p>
+      )}
       {createError && <p className="text-destructive text-sm">{createError}</p>}
 
       <DataTable<ApiTool>
@@ -353,8 +361,8 @@ export default function ToolsPage() {
         columns={columns}
         getRowKey={(t) => t.tool_id}
         rowHref={(t) => `/app/tools/${t.tool_id}`}
-        loading={loading}
-        loaded={loaded}
+        loading={loading || pdsLoading}
+        loaded={loaded && pdsLoaded}
         defaultSort={{ columnId: "updated_at", direction: "desc" }}
         searchPlaceholder="Search tools…"
         query={query}

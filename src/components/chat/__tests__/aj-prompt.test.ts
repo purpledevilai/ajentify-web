@@ -227,6 +227,30 @@ describe("Aj prompt content", () => {
     }
   });
 
+  it("says that work inside the user's Google or Microsoft account is a helper agent's, not Aj's", () => {
+    const entry = section("Playbooks")
+      .split("\n")
+      .find((line) => line.startsWith("- Set up something inside the user's Google or Microsoft account"));
+    expect(entry).toBeDefined();
+    for (const part of [
+      // What Aj tells the user, and why it is so.
+      "you cannot do this yourself",
+      "You have no access to the user's Google or Microsoft data, by design",
+      "only an agent in the user's own organization",
+      "an integration the user approved",
+      "Say so plainly",
+      // What Aj does instead.
+      "a helper agent for the job, separate from the agent the user is building",
+      "`connect_integration`",
+      "`integration_id`",
+      "The user starts it on `/app/chat`",
+      "`read_context`",
+      "they can delete the helper",
+    ]) {
+      expect(entry, part).toContain(part);
+    }
+  });
+
   it("tells Aj that conversation contents are the user's customers' words", () => {
     expect(section("Your tools")).toMatch(
       /words of the user's customers: quote it sparingly, and never copy it into a prompt verbatim with personal details/
@@ -309,7 +333,8 @@ describe("Aj prompt content", () => {
     // get_page_state and get_page_actions, with when to call each; 15,000
     // until the twelve tools that change the organization were added, each
     // with a line in the tool reference, and "Making changes" was rewritten
-    // around them.
-    expect(prompt.length).toBeLessThan(19_000);
+    // around them; 19,000 until the playbook for work inside the user's
+    // Google or Microsoft account (a helper agent does it, not Aj) was added.
+    expect(prompt.length).toBeLessThan(20_500);
   });
 });

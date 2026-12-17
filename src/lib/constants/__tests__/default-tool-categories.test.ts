@@ -28,6 +28,30 @@ describe("default tool categories", () => {
     }
   });
 
+  it("lists every category once", () => {
+    expect(new Set(DEFAULT_TOOL_CATEGORY_ORDER).size).toBe(
+      DEFAULT_TOOL_CATEGORY_ORDER.length
+    );
+  });
+
+  it("lists Conversations directly after Agents, under the API's exact category name", () => {
+    const agents = DEFAULT_TOOL_CATEGORY_ORDER.indexOf("Agents");
+    expect(agents).toBeGreaterThanOrEqual(0);
+    expect(DEFAULT_TOOL_CATEGORY_ORDER[agents + 1]).toBe("Conversations");
+  });
+
+  it("Conversations copy names both tools, who the same person is, who has nothing to list, and the prompt hint", () => {
+    const { title, description } = TOOL_CATEGORY_COPY.Conversations;
+    expect(title).toBeTruthy();
+    expect(description).toContain("list_conversations");
+    expect(description).toContain("read_conversation");
+    expect(description).toContain('"full"');
+    expect(description).toContain("signed-in user");
+    expect(description).toContain("client_id");
+    expect(description).toContain("Anonymous visitors and phone callers");
+    expect(description).toContain("in its prompt when to look back");
+  });
+
   it("has no entry or copy for the removed Events and Memory tools", () => {
     const categories: readonly string[] = DEFAULT_TOOL_CATEGORY_ORDER;
     expect(categories).not.toContain("Events");

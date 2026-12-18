@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import type { ApiUser, AuthResponse } from "@/types/api";
 import { authApi } from "@/lib/api/auth";
-import { userApi } from "@/lib/api/user";
 import { configureApiClient } from "@/lib/api/client";
 import {
   setIsAuthenticatedCookie,
@@ -19,6 +18,8 @@ interface AuthState {
   /**
    * Called once from dashboard/setup layouts on cold mount.
    * Calls /refresh using the HttpOnly cookie to mint a new access token.
+   * That is its only request: the user (with its organizations) comes back
+   * in the same response.
    * Returns true if the user is authenticated after the attempt.
    */
   bootstrap: () => Promise<boolean>;
@@ -60,16 +61,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         get().logout();
         return false;
       }
-      set({ accessToken: body.access_token, user: body.user });
+      // `/refresh` builds this user, organizations included, from the
+      // database on every call, so there is nothing fresher to fetch: the
+      // session is ready as soon as it answers. `bootstrapped` is set in the
+      // same update as the user, so nothing ever sees a signed-in user that
+      // is still "bootstrapping" (the dashboard renders and its page asks for
+      // its data in one step).
+      set({
+        accessToken: body.access_token,
+        user: body.user,
+        bootstrapping: false,
+        bootstrapped: true,
+      });
       setIsAuthenticatedCookie();
-      // Refresh `/user` to ensure we have the freshest org list (the JWT may
-      // have been minted before the most recent organization change).
-      try {
-        const fresh = await userApi.get();
-        set({ user: fresh });
-      } catch {
-        // Non-fatal — we still have a usable user from /refresh.
-      }
       return true;
     } catch {
       get().logout();

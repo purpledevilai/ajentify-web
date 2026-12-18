@@ -21,7 +21,11 @@ import { PageHeader } from "@/components/blocks/page-header";
 import { EmptyState } from "@/components/blocks/empty-state";
 import { ConfirmDialog } from "@/components/blocks/confirm-dialog";
 import { CopyButton } from "@/components/blocks/copy-button";
-import { ConnectIntegrationDialog } from "@/components/blocks/connect-integration-dialog";
+import {
+  ConnectIntegrationDialog,
+  type ConnectIntegrationDialogState,
+  type ConnectIntegrationInitialValues,
+} from "@/components/blocks/connect-integration-dialog";
 import { IntegrationLogo } from "@/components/blocks/integration-logo";
 import { DataTable, type ColumnDef } from "@/components/blocks/data-table";
 import {
@@ -45,9 +49,46 @@ import {
   providerLabel,
   toIntegrationSummary,
 } from "@/lib/integrations/display";
+import { ajIntents, useAjIntentsStore } from "@/lib/aj/intents";
+import { accessPhrase, resolveConnectIntegration } from "@/lib/aj/integration-tools";
+import { apiFailure, fail, stringArg, waitingForUser } from "@/lib/aj/tool-result";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/date";
 import { getErrorMessage } from "@/lib/api/errors";
-import type { ApiIntegration } from "@/types/api";
+import type { ApiIntegration, ApiIntegrationType } from "@/types/api";
+
+/**
+ * The connect dialog as Aj sees it in the page state: what is filled in and
+ * what it is waiting for.
+ */
+function describeConnectDialog(
+  state: ConnectIntegrationDialogState,
+  types: ApiIntegrationType[],
+  typesLoaded: boolean
+) {
+  const type = types.find((t) => t.type === state.type);
+  const provider = type ? providerLabel(type.provider) : "the provider";
+  let waiting_for: string;
+  if (state.submitting) {
+    waiting_for = `the browser to reach ${provider}, where the user approves the access`;
+  } else if (!typesLoaded) {
+    waiting_for = "the list of products to load in the dialog";
+  } else if (!type) {
+    waiting_for =
+      "the user to pick a product in the dialog, then click Continue and approve the access at the provider";
+  } else if (state.access.length === 0) {
+    waiting_for = "the user to tick Read or Write in the dialog";
+  } else {
+    waiting_for = `the user to click "Continue to ${provider}" and approve the access at ${provider}`;
+  }
+  return {
+    kind: "connect_integration",
+    type: state.type,
+    label: type?.label ?? null,
+    provider: type?.provider ?? null,
+    access: state.access,
+    waiting_for,
+  };
+}
 
 function Integrations() {
   const router = useRouter();
@@ -68,6 +109,14 @@ function Integrations() {
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [reconnectTarget, setReconnectTarget] = useState<ApiIntegration | null>(null);
+  // What the connect dialog starts with when Aj opens it; null for a person's click.
+  const [connectInitial, setConnectInitial] = useState<ConnectIntegrationInitialValues | null>(
+    null
+  );
+  // Bumped on every open so the form starts again, also when it is already open.
+  const [connectRequest, setConnectRequest] = useState(0);
+  // What the open connect dialog holds now, reported by its form.
+  const [connectState, setConnectState] = useState<ConnectIntegrationDialogState | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{
     columnId: string;
@@ -103,15 +152,41 @@ function Integrations() {
     [types, typesLoaded]
   );
 
-  const openConnect = useCallback(() => {
+  const openConnect = useCallback((initial: ConnectIntegrationInitialValues | null = null) => {
     setReconnectTarget(null);
+    setConnectInitial(initial);
+    setConnectState(null);
+    setConnectRequest((n) => n + 1);
     setConnectOpen(true);
   }, []);
 
   const openReconnect = useCallback((i: ApiIntegration) => {
     setReconnectTarget(i);
+    setConnectInitial(null);
+    setConnectState(null);
+    setConnectRequest((n) => n + 1);
     setConnectOpen(true);
   }, []);
+
+  const onConnectOpenChange = useCallback((next: boolean) => {
+    setConnectOpen(next);
+    if (!next) setConnectState(null);
+  }, []);
+
+  // Aj's `connect_integration` tool leaves the product and access it checked
+  // and comes here. Taken on arrival, and when one is left while the page is
+  // already open; taking it clears it, so a later visit opens nothing.
+  useEffect(() => {
+    const takeIntent = () => {
+      const intent = ajIntents.takeConnectIntegration();
+      if (!intent) return;
+      // One dialog at a time: an unanswered delete confirmation is cancelled.
+      setPendingDelete(null);
+      openConnect({ type: intent.type, access: intent.access });
+    };
+    takeIntent();
+    return useAjIntentsStore.subscribe(takeIntent);
+  }, [openConnect]);
 
   const onDeleteConfirmed = useCallback(async () => {
     if (!pendingDelete) return;
@@ -137,6 +212,56 @@ function Integrations() {
   const SetSearchArgs = useMemo(() => z.object({ query: z.string() }), []);
   const DeleteArgs = useMemo(() => z.object({ integration_id: z.string() }), []);
 
+  // The dialog Aj (or the user) has open, so Aj can see what it caused. The
+  // delete confirmation sits on top of anything else.
+  const openDialog = useMemo(() => {
+    if (pendingDelete) {
+      return {
+        kind: "delete_integration",
+        integration_id: pendingDelete.integration_id,
+        label: labelOf(pendingDelete),
+        account: pendingDelete.account,
+        waiting_for: deleting
+          ? "the integration to be deleted (the user confirmed)"
+          : 'the user to click "Delete" to confirm, or "Cancel" to keep the integration',
+      };
+    }
+    if (!connectOpen) return null;
+    if (reconnectTarget) {
+      const provider = providerLabel(reconnectTarget.provider);
+      return {
+        kind: "reconnect_integration",
+        integration_id: reconnectTarget.integration_id,
+        type: reconnectTarget.type,
+        label: labelOf(reconnectTarget),
+        account: reconnectTarget.account,
+        access: connectState?.access ?? orderedAccess(reconnectTarget.access),
+        waiting_for: connectState?.submitting
+          ? `the browser to reach ${provider}, where the user signs in again`
+          : `the user to click "Continue to ${provider}" and sign in with the same account`,
+      };
+    }
+    return describeConnectDialog(
+      connectState ?? {
+        type: connectInitial?.type ?? null,
+        access: connectInitial?.access ?? [],
+        submitting: false,
+      },
+      types,
+      typesLoaded
+    );
+  }, [
+    pendingDelete,
+    deleting,
+    connectOpen,
+    reconnectTarget,
+    connectState,
+    connectInitial,
+    labelOf,
+    types,
+    typesLoaded,
+  ]);
+
   useGetPageData(
     () => ({
       data: {
@@ -147,8 +272,18 @@ function Integrations() {
           ...toIntegrationSummary(i),
           label: labelOf(i),
         })),
+        // The values `open_connect_dialog` and `connect_integration` accept.
+        connectable_types: types.map((t) => ({
+          type: t.type,
+          label: t.label,
+          provider: t.provider,
+          access_options: orderedAccess(t.access_options),
+        })),
+        // Set when the browser has just come back from the provider.
+        just_connected_integration_id: justConnected?.integration_id ?? null,
+        open_dialog: openDialog,
         note:
-          "An integration connects one Google or Microsoft account for one product (Gmail, Google Calendar, Sheets, Docs, Drive, Outlook). Agents reference it by integration_id in their prompt, and its access (read / write) limits what the product's tools can do. Connecting and reconnecting need the user to sign in with the provider, so they are user actions.",
+          "An integration connects one Google or Microsoft account for one product (Gmail, Google Calendar, Sheets, Docs, Drive, Outlook). Agents reference it by integration_id in their prompt, and its access (read / write) limits what the product's tools can do. To connect one, call the organization-wide tool connect_integration from any page, or open_connect_dialog here, with the product and access you already know: the dialog opens with them filled in. Clicking Continue and approving at Google or Microsoft is the user's step; the browser leaves the dashboard for it and returns to this page, where just_connected_integration_id names the new integration. To restore an integration whose status is needs_reauth, connect its type again and have the user sign in with the same account. delete_integration opens a confirmation that only the user can click. While a dialog is open, open_dialog says which one, what is filled in and what it is waiting for; otherwise it is null.",
       },
       actions: {
         set_search: {
@@ -157,8 +292,24 @@ function Integrations() {
         },
         open_connect_dialog: {
           description:
-            "Open the 'Connect an integration' dialog for the user to pick a product and access.",
-          argsSchema: { type: "object", properties: {}, additionalProperties: false },
+            "Open the 'Connect an integration' dialog with the product selected and the access ticked. Connects nothing by itself: the user clicks Continue in the dialog and approves at Google or Microsoft, and the browser leaves the dashboard for that. Pass `type` whenever you know the product; with no arguments the dialog opens empty and the user has to pick everything. Returns what the dialog is waiting for, or an error listing the valid values.",
+          argsSchema: {
+            type: "object",
+            properties: {
+              type: {
+                type: ["string", "null"],
+                description:
+                  "The product to select: a `type` from connectable_types in the page state, e.g. gmail.",
+              },
+              access: {
+                type: ["array", "null"],
+                items: { type: "string", enum: ["read", "write"] },
+                description:
+                  "The access to tick: read, write or both, limited to the product's access_options. Null ticks everything the product offers.",
+              },
+            },
+            additionalProperties: false,
+          },
         },
         delete_integration: {
           description:
@@ -167,7 +318,7 @@ function Integrations() {
         },
       },
     }),
-    [data, query, labelOf, SetSearchArgs, DeleteArgs]
+    [data, query, labelOf, types, justConnected, openDialog, SetSearchArgs, DeleteArgs]
   );
 
   useDoPageAction(
@@ -178,8 +329,46 @@ function Integrations() {
         return { ok: true, query: parsed.query };
       }
       if (key === "open_connect_dialog") {
-        openConnect();
-        return { ok: true };
+        if (connectOpen && connectState?.submitting) {
+          return fail(
+            "the connect dialog is already sending the browser to the provider; wait for the user to come back to this page.",
+            "busy"
+          );
+        }
+        // A named product is checked against the API's list, which may still be loading.
+        let known = types;
+        if (stringArg(args?.type) && !typesLoaded) {
+          try {
+            known = await ensureTypesLoaded();
+          } catch (err) {
+            return apiFailure(err, "could not load the products that can be connected");
+          }
+        }
+        const choice = resolveConnectIntegration(known, args, {
+          caller: "open_connect_dialog",
+          typeRequired: false,
+        });
+        if (!choice.ok) return choice;
+        if (!deleting) setPendingDelete(null);
+        openConnect({ type: choice.type?.type ?? null, access: choice.access });
+        const dialog = describeConnectDialog(
+          { type: choice.type?.type ?? null, access: choice.access ?? [], submitting: false },
+          known,
+          true
+        );
+        if (!choice.type) {
+          return waitingForUser(
+            'The "Connect an integration" dialog is open with no product selected. The user picks a product and the access, clicks Continue and approves at the provider.',
+            "The browser leaves the dashboard for the provider and returns to this page; just_connected_integration_id in the page state then names the new integration.",
+            { open_dialog: dialog }
+          );
+        }
+        const provider = providerLabel(choice.type.provider);
+        return waitingForUser(
+          `The "Connect an integration" dialog is open with ${choice.type.label} selected and ${accessPhrase(choice.access ?? [])} access ticked. The user clicks "Continue to ${provider}" and approves the access at ${provider}. Nothing is connected until they do.`,
+          `The browser leaves the dashboard for ${provider} and returns to this page; just_connected_integration_id in the page state then names the new integration.`,
+          { open_dialog: dialog }
+        );
       }
       if (key === "delete_integration") {
         const parsed = DeleteArgs.parse(args);
@@ -187,12 +376,34 @@ function Integrations() {
         if (!target) {
           return { ok: false, error: `no integration with id ${parsed.integration_id}` };
         }
+        if (connectOpen) {
+          if (connectState?.submitting) {
+            return fail(
+              "the connect dialog is sending the browser to the provider; wait for the user to come back to this page.",
+              "busy"
+            );
+          }
+          // One dialog at a time.
+          onConnectOpenChange(false);
+        }
         setPendingDelete(target);
         return { ok: true, awaiting_user_confirmation: true };
       }
       return { ok: false, error: `unknown action: ${key}` };
     },
-    [data, openConnect, SetSearchArgs, DeleteArgs]
+    [
+      data,
+      types,
+      typesLoaded,
+      ensureTypesLoaded,
+      connectOpen,
+      connectState,
+      deleting,
+      openConnect,
+      onConnectOpenChange,
+      SetSearchArgs,
+      DeleteArgs,
+    ]
   );
 
   const columns = useMemo<ColumnDef<ApiIntegration>[]>(
@@ -342,7 +553,7 @@ function Integrations() {
   );
 
   const connectButton = (
-    <Button variant="gradient" onClick={openConnect}>
+    <Button variant="gradient" onClick={() => openConnect()}>
       <Plus className="size-4" />
       Connect integration
     </Button>
@@ -416,8 +627,11 @@ function Integrations() {
 
       <ConnectIntegrationDialog
         open={connectOpen}
-        onOpenChange={setConnectOpen}
+        onOpenChange={onConnectOpenChange}
         reconnect={reconnectTarget}
+        initialValues={connectInitial}
+        formKey={connectRequest}
+        onStateChange={setConnectState}
       />
 
       <ConfirmDialog

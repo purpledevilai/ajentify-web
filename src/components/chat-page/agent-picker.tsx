@@ -21,7 +21,7 @@ export interface AgentPickerProps {
   className?: string;
 }
 
-/** Dropdown of the active org's chat-capable agents. */
+/** Dropdown of the active org's agents. Every agent can chat. */
 export function AgentPicker({
   agents,
   value,
@@ -39,7 +39,7 @@ export function AgentPicker({
   if (!loading && agents.length === 0) {
     return (
       <p className={cn("text-muted-foreground text-sm", className)}>
-        No chat agents in this organization yet.
+        No agents in this organization yet.
       </p>
     );
   }

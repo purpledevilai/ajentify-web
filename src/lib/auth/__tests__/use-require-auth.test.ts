@@ -9,7 +9,7 @@ vi.mock("@/lib/stores/auth-store", () => ({
 vi.mock("@/lib/stores/org-store", () => ({
   useOrgStore: Object.assign(() => undefined, { getState: () => ({}) }),
 }));
-vi.mock("@/lib/stores/prefetch", () => ({ prefetchAllStores: async () => {} }));
+vi.mock("@/lib/stores/prefetch", () => ({ scheduleBackgroundWarmup: () => () => {} }));
 vi.mock("@/lib/api/billing-handlers", () => ({ wireBillingHandlers: () => {} }));
 
 import { buildNextTarget } from "../use-require-auth";

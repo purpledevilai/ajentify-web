@@ -17,8 +17,8 @@ export const phoneNumbersApi = {
   get: (phone_number_id: string) =>
     api.get<ApiPhoneNumber>(`/phone-number/${encodeURIComponent(phone_number_id)}`),
   // Registers a BYO Twilio number (ownership `byo`). `twilio_auth_token` is
-  // required (400 otherwise); 409 when the number is already registered; 400
-  // when `agent_id` is not on a realtime model.
+  // required (400 otherwise); 409 when the number is already registered. Any
+  // agent of the org can be the `agent_id`.
   create: (body: CreatePhoneNumberParams) => api.post<ApiPhoneNumber>("/phone-number", body),
   // Update is POST (not PUT), mirroring /schedule/{id}. `agent_id: null`
   // detaches; `twilio_auth_token` replaces the stored token (never cleared).

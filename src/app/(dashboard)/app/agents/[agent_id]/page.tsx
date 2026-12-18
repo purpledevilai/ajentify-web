@@ -51,15 +51,23 @@ import { AgentSchedulesSection } from "@/components/blocks/agent-schedules-secti
 import { AgentPhoneNumberSection } from "@/components/blocks/agent-phone-number-section";
 import {
   StartSessionDialog,
+  type SessionKind,
   type StartSessionConfig,
 } from "@/components/blocks/start-session-dialog";
 import { AgentChatSessionDialog } from "@/components/blocks/agent-chat-session-dialog";
-import { AgentVoiceSessionDialog } from "@/components/blocks/agent-voice-session-dialog";
 import { useAgentBuilderStore } from "@/lib/stores/agent-builder-store";
 import { useAgentsStore, agentsActions } from "@/lib/stores/agents-store";
 import { useToolsStore } from "@/lib/stores/tools-store";
 import { useDefaultToolsStore } from "@/lib/stores/default-tools-store";
 import { useMcpConnectionsStore } from "@/lib/stores/mcp-connections-store";
+import {
+  useIntegrationsStore,
+  useIntegrationTypesStore,
+} from "@/lib/stores/integrations-store";
+import {
+  selectAgentPhoneNumbers,
+  usePhoneNumbersStore,
+} from "@/lib/stores/phone-numbers-store";
 import { useFilesystemsStore } from "@/lib/stores/filesystems-store";
 import {
   attachFilesystemToPrompt,
@@ -67,8 +75,26 @@ import {
   referencedFilesystemIds,
 } from "@/lib/filesystems/snippet";
 import { filesystemToolIds, unionToolIds } from "@/lib/filesystems/tools";
-import { useModelsStore } from "@/lib/stores/models-store";
-import { selectableModels } from "@/lib/models";
+import { integrationTypeLabel, toIntegrationSummary } from "@/lib/integrations/display";
+import {
+  attachIntegrationToPrompt,
+  detachIntegrationFromPrompt,
+  integrationToolCategory,
+  integrationToolIds,
+  isReadOnlyAccess,
+  promptMentionsIntegration,
+  referencedIntegrationIds,
+} from "@/lib/integrations/snippet";
+import { toMcpConnectionSummary, toPhoneNumberSummary } from "@/lib/aj/summaries";
+import { useModelDefaultsStore, useModelsStore } from "@/lib/stores/models-store";
+import {
+  isVoiceModel,
+  messagingModelOptions,
+  modelKind,
+  resolveAgentModels,
+  selectableModels,
+  voiceModelOptions,
+} from "@/lib/models";
 import { usePdStore } from "@/lib/stores/parameter-definitions-store";
 import {
   schedulesActions,
@@ -87,8 +113,17 @@ import {
   type ToolParamName,
 } from "@/lib/utils/tool-signature";
 import { cn } from "@/lib/utils";
-import { RealtimeVoiceSelector } from "@/components/blocks/realtime-voice-selector";
-import type { ApiSchedule, UpdateScheduleParams } from "@/types/api";
+import {
+  REALTIME_VOICES,
+  RealtimeVoiceSelector,
+} from "@/components/blocks/realtime-voice-selector";
+import type {
+  ApiIntegration,
+  ApiIntegrationType,
+  ApiMcpConnection,
+  ApiSchedule,
+  UpdateScheduleParams,
+} from "@/types/api";
 
 /**
  * Name assigned by the agents list page when a brand-new agent is created.
@@ -166,6 +201,189 @@ async function checkToolIds(
   return {
     ok: false,
     error: `${unknown.length === 1 ? `No tool has the tool_id ${quoted}` : `No tool has these tool_ids: ${quoted}`}. Nothing was changed.${hints.join("")} ${TOOL_ID_SOURCES}; \`attached_tools\` on this page shows what is attached now.`,
+  };
+}
+
+// --- MCP connections, integrations, the voice model and the voice, as Aj sees them ---
+// The page data lists what the organization has, so Aj can attach by id
+// without leaving the page. This page's state once overflowed Aj's context
+// (the tool list above), so a row here is an id, a name and one line, picked
+// from the shared summaries (which carry no credential), and a list stops at
+// AJ_LIST_CAP rows with the attached ones first. Aj's `list_*` tools have the
+// rest and the detail.
+
+const AJ_LIST_CAP = 50;
+const AJ_NAME_MAX_CHARS = 80;
+const AJ_TOOL_NAMES_MAX_CHARS = 120;
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** "search_issues, create_issue and 9 more": the names that fit on one line. */
+function toolNamesLine(names: string[]): string {
+  const shown: string[] = [];
+  let length = 0;
+  for (const name of names) {
+    if (length + name.length + 2 > AJ_TOOL_NAMES_MAX_CHARS) break;
+    shown.push(name);
+    length += name.length + 2;
+  }
+  const rest = names.length - shown.length;
+  if (rest === 0) return shown.join(", ");
+  return shown.length === 0
+    ? `${names.length} tools`
+    : `${shown.join(", ")} and ${rest} more`;
+}
+
+/** One MCP connection in the page data and in action results: the tools the
+ *  agent would get are named, not described. */
+function mcpConnectionForAj(c: ApiMcpConnection) {
+  const s = toMcpConnectionSummary(c);
+  return {
+    mcp_connection_id: s.mcp_connection_id,
+    name: clip(s.name, AJ_NAME_MAX_CHARS),
+    mcp_host: s.mcp_host,
+    selected_tool_count: s.selected_tools.length,
+    selected_tool_names: toolNamesLine(s.selected_tools.map((t) => t.name)),
+  };
+}
+
+/** One integration in the page data and in action results. `product` is the
+ *  type's display name; the granted scopes and dates are left out. */
+function integrationForAj(i: ApiIntegration, types: ApiIntegrationType[]) {
+  const s = toIntegrationSummary(i);
+  return {
+    integration_id: s.integration_id,
+    type: s.type,
+    product: integrationTypeLabel(s.type, types),
+    account: s.account,
+    access: s.access,
+    status: s.status,
+  };
+}
+
+/** At most AJ_LIST_CAP rows. A longer list is reordered so that what this
+ *  agent has attached is never the part that is cut. */
+function capForAj<T>(rows: T[], isAttached: (row: T) => boolean): T[] {
+  if (rows.length <= AJ_LIST_CAP) return rows;
+  return [
+    ...rows.filter(isAttached),
+    ...rows.filter((r) => !isAttached(r)),
+  ].slice(0, AJ_LIST_CAP);
+}
+
+/** The voices the Voice picker offers, as `set_realtime_voice` takes them. */
+const REALTIME_VOICE_IDS = REALTIME_VOICES.map((v) => v.id);
+const AVAILABLE_REALTIME_VOICES = REALTIME_VOICES.map((v) => ({
+  value: v.id,
+  description: v.description,
+}));
+
+const McpConnectionIdArgs = z.strictObject({
+  mcp_connection_id: z
+    .string()
+    .describe(
+      "A `mcp_connection_id` from `available_mcp_connections` in the page state, or from list_mcp_connections.",
+    ),
+});
+
+const IntegrationIdArgs = z.strictObject({
+  integration_id: z
+    .string()
+    .describe(
+      "An `integration_id` from `available_integrations` in the page state, or from list_integrations.",
+    ),
+});
+
+const RealtimeVoiceArgs = z.strictObject({
+  value: z
+    .enum(REALTIME_VOICE_IDS as [string, ...string[]])
+    .nullable()
+    .describe(
+      "A `value` from `available_realtime_voices` in the page state. null clears the choice.",
+    ),
+});
+
+const VoiceModelIdArgs = z.strictObject({
+  value: z
+    .string()
+    .trim()
+    .min(1)
+    .nullable()
+    .describe(
+      'A `model` with kind "voice" from `available_models` in the page state. null uses the platform default voice model.',
+    ),
+});
+
+const DRAFT_ARGS_SCHEMAS = {
+  mcpConnectionId: z.toJSONSchema(McpConnectionIdArgs),
+  integrationId: z.toJSONSchema(IntegrationIdArgs),
+  realtimeVoice: z.toJSONSchema(RealtimeVoiceArgs),
+  voiceModelId: z.toJSONSchema(VoiceModelIdArgs),
+};
+
+/** The Voice model selector's first option: no model of the agent's own. */
+const DEFAULT_VOICE_MODEL_OPTION = "__platform_default__";
+
+/** "Default (gpt-realtime-2.1)", or "Default" while the platform's default is not known. */
+function defaultModelLabel(modelId: string | null | undefined): string {
+  return modelId ? `Default (${modelId})` : "Default";
+}
+
+/**
+ * The organization's MCP connection with this id, or a refusal. Reads the
+ * store at call time, after waiting for a list that is still loading, so an
+ * id is never called unknown because the list had not arrived.
+ */
+async function findMcpConnection(
+  id: string,
+): Promise<ApiMcpConnection | ToolActionFailure> {
+  await useMcpConnectionsStore
+    .getState()
+    .ensureLoaded()
+    .catch(() => {});
+  const store = useMcpConnectionsStore.getState();
+  const found = store.data.find((c) => c.mcp_connection_id === id);
+  if (found) return found;
+  if (!store.loaded) {
+    return {
+      ok: false,
+      error: `The organization's MCP connections could not be loaded${store.error ? ` (${store.error})` : ""}, so the mcp_connection_id cannot be checked. Nothing was changed; try again.`,
+    };
+  }
+  // A connection's id is not its name; say so when that is the mistake.
+  const named = store.data.filter((c) => c.name === id);
+  const hint =
+    named.length === 1
+      ? ` "${id}" is the name of a connection; its mcp_connection_id is "${named[0].mcp_connection_id}".`
+      : "";
+  return {
+    ok: false,
+    error: `No MCP connection of this organization has the mcp_connection_id "${id}". Nothing was changed.${hint} Use an id from \`available_mcp_connections\` in the page state or from list_mcp_connections.`,
+  };
+}
+
+/** The organization's integration with this id, or a refusal; as `findMcpConnection`. */
+async function findIntegration(
+  id: string,
+): Promise<ApiIntegration | ToolActionFailure> {
+  await useIntegrationsStore
+    .getState()
+    .ensureLoaded()
+    .catch(() => {});
+  const store = useIntegrationsStore.getState();
+  const found = store.data.find((i) => i.integration_id === id);
+  if (found) return found;
+  if (!store.loaded) {
+    return {
+      ok: false,
+      error: `The organization's integrations could not be loaded${store.error ? ` (${store.error})` : ""}, so the integration_id cannot be checked. Nothing was changed; try again.`,
+    };
+  }
+  return {
+    ok: false,
+    error: `No integration of this organization has the integration_id "${id}". Nothing was changed. Use an id from \`available_integrations\` in the page state or from list_integrations.`,
   };
 }
 
@@ -305,7 +523,7 @@ function scheduleFailure(err: unknown, fallback: string): ScheduleActionFailure 
   return code ? { ok: false, error, code } : { ok: false, error };
 }
 
-function invalidScheduleArgs(error: z.ZodError): ScheduleActionFailure {
+function invalidArgs(error: z.ZodError): { ok: false; error: string } {
   return { ok: false, error: `Invalid arguments. ${z.prettifyError(error)}` };
 }
 
@@ -393,10 +611,19 @@ export default function AgentBuilderPage() {
   const paramDefs = usePdStore((s) => s.data);
   const ensurePds = usePdStore((s) => s.ensureLoaded);
   const models = useModelsStore((s) => s.data);
-  const modelsLoaded = useModelsStore((s) => s.loaded);
+  const modelDefaults = useModelDefaultsStore((s) => s.defaults);
   const ensureModels = useModelsStore((s) => s.ensureLoaded);
   const mcpConnections = useMcpConnectionsStore((s) => s.data);
   const ensureMcpConnections = useMcpConnectionsStore((s) => s.ensureLoaded);
+  // Read for Aj's page data only; no section of the page shows integrations.
+  const integrations = useIntegrationsStore((s) => s.data);
+  const ensureIntegrations = useIntegrationsStore((s) => s.ensureLoaded);
+  const integrationTypes = useIntegrationTypesStore((s) => s.data);
+  const phoneNumbers = usePhoneNumbersStore((s) => s.data);
+  const phoneNumbersLoaded = usePhoneNumbersStore((s) => s.loaded);
+  const phoneNumbersError = usePhoneNumbersStore((s) => s.error);
+  const ensurePhoneNumbers = usePhoneNumbersStore((s) => s.ensureLoaded);
+  const savedAgentName = useAgentBuilderStore((s) => s.original?.agent_name);
   const filesystems = useFilesystemsStore((s) => s.data);
   const ensureAgents = useAgentsStore((s) => s.ensureLoaded);
   const schedulesSlice = useSchedulesStore(selectAgentSchedules(agent_id));
@@ -410,6 +637,9 @@ export default function AgentBuilderPage() {
   >(null);
   const [deletingSchedule, setDeletingSchedule] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  // Which of the two header buttons was clicked: every agent can chat and call.
+  // Both open the same test dialog; "voice" opens it straight into a call.
+  const [sessionKind, setSessionKind] = useState<SessionKind>("chat");
   const [sessionOpen, setSessionOpen] = useState(false);
   const [sessionConfig, setSessionConfig] = useState<StartSessionConfig | null>(
     null
@@ -448,13 +678,16 @@ export default function AgentBuilderPage() {
   useEffect(() => {
     // Warm dependent stores. The builder needs agents (for lookup), tools +
     // default tools (to render the attached-tool list with signatures),
-    // parameter definitions (custom-tool params), and models (model picker).
+    // parameter definitions (custom-tool params), and models (model pickers).
     ensureAgents();
     ensureTools();
     ensureDefaultTools();
     ensurePds();
     ensureModels();
     ensureMcpConnections();
+    // For Aj's `available_integrations`; a failure is reported by the
+    // integration actions when they check an id.
+    ensureIntegrations().catch(() => {});
   }, [
     ensureAgents,
     ensureTools,
@@ -462,6 +695,7 @@ export default function AgentBuilderPage() {
     ensurePds,
     ensureModels,
     ensureMcpConnections,
+    ensureIntegrations,
   ]);
 
   useEffect(() => {
@@ -481,6 +715,15 @@ export default function AgentBuilderPage() {
       // Recorded on the slice; reported to Aj as `schedules_error`.
     });
   }, [agent_id, hydrated, ensureSchedules]);
+
+  // The same for the numbers that answer for this agent: the Phone number
+  // section's own call joins this one.
+  useEffect(() => {
+    if (!hydrated) return;
+    ensurePhoneNumbers().catch(() => {
+      // Recorded on the store; reported to Aj as `phone_numbers_error`.
+    });
+  }, [hydrated, ensurePhoneNumbers]);
 
   // Auto-focus + select the title when the form first hydrates with the
   // default name, so a newly-created agent lands ready to be renamed.
@@ -568,7 +811,10 @@ export default function AgentBuilderPage() {
   // Expose the current draft, a per-field set_* action for each editable
   // field on this page, and `save`. Delete is deliberately NOT exposed: it
   // remains a user action. The agent's schedules are exposed too, with
-  // actions that take effect at once (they are not part of the draft).
+  // actions that take effect at once (they are not part of the draft). So
+  // are the organization's MCP connections and integrations, which Aj
+  // attaches to the draft, and the phone numbers that answer for this agent,
+  // which it changes with an organization-wide tool, not from here.
   // Hooks must run unconditionally before any early returns.
   const PromptArgNamesArgs = useMemo(
     () => z.object({ names: z.array(z.string()) }),
@@ -596,6 +842,33 @@ export default function AgentBuilderPage() {
         : [],
     [form, filesystems],
   );
+  // An integration is on the draft when the draft prompt gives its id: there
+  // is no list of them on the agent.
+  const attachedIntegrationIds = useMemo(
+    () =>
+      form
+        ? referencedIntegrationIds(
+            form.prompt,
+            integrations.map((i) => i.integration_id),
+          )
+        : [],
+    [form, integrations],
+  );
+  const attachedMcpConnectionIds = useMemo(
+    () => form?.mcp_connections ?? [],
+    [form],
+  );
+  const agentPhoneNumbers = useMemo(
+    () => selectAgentPhoneNumbers(agent_id)({ data: phoneNumbers }),
+    [phoneNumbers, agent_id],
+  );
+  // The schedule Aj asked to delete, read live so the dialog closes by itself
+  // if it is deleted some other way while the question is open.
+  const scheduleToDelete = scheduleDeleteRequestId
+    ? (schedulesSlice.data.find(
+        (s) => s.schedule_id === scheduleDeleteRequestId,
+      ) ?? null)
+    : null;
 
   useGetPageData(
     () => ({
@@ -613,10 +886,23 @@ export default function AgentBuilderPage() {
             : { tool_id: id, name: null, source: "unknown" };
         }),
         // Decommissioned models are left out: the API refuses to select them.
+        // `kind` says which draft field a model goes in: "messaging" for
+        // `model_id`, "voice" for `voice_model_id`.
         available_models: selectableModels(models).map((m) => ({
           model: m.model,
           model_provider: m.model_provider,
+          kind: modelKind(m),
         })),
+        // What a null `draft.model_id` / `draft.voice_model_id` runs on. null
+        // while the models have not loaded, or on an API that does not say.
+        default_models: modelDefaults
+          ? {
+              model_id: modelDefaults.model_id ?? null,
+              voice_model_id: modelDefaults.voice_model_id ?? null,
+            }
+          : null,
+        // What `set_realtime_voice` accepts: the picker's voices.
+        available_realtime_voices: AVAILABLE_REALTIME_VOICES,
         // No list of the tools that could be attached: see `checkToolIds`.
         attached_filesystems: attachedFilesystemIds,
         available_filesystems: filesystems.map((f) => ({
@@ -624,14 +910,56 @@ export default function AgentBuilderPage() {
           name: f.name,
           description: f.description,
         })),
+        // `draft.mcp_connections`, beside the connections it can be made of.
+        attached_mcp_connections: attachedMcpConnectionIds,
+        available_mcp_connections: capForAj(mcpConnections, (c) =>
+          attachedMcpConnectionIds.includes(c.mcp_connection_id),
+        ).map(mcpConnectionForAj),
+        ...(mcpConnections.length > AJ_LIST_CAP
+          ? { available_mcp_connections_total: mcpConnections.length }
+          : {}),
+        attached_integrations: attachedIntegrationIds,
+        available_integrations: capForAj(integrations, (i) =>
+          attachedIntegrationIds.includes(i.integration_id),
+        ).map((i) => integrationForAj(i, integrationTypes)),
+        ...(integrations.length > AJ_LIST_CAP
+          ? { available_integrations_total: integrations.length }
+          : {}),
+        // The numbers that answer calls for this agent. Not part of the
+        // draft, and changed with an organization-wide tool, not from here.
+        phone_numbers: agentPhoneNumbers
+          .slice(0, AJ_LIST_CAP)
+          .map((n) =>
+            toPhoneNumberSummary(
+              n,
+              new Map(savedAgentName ? [[agent_id, savedAgentName]] : []),
+            ),
+          ),
+        phone_numbers_loading:
+          !notFound && !phoneNumbersLoaded && !phoneNumbersError,
+        phone_numbers_error: phoneNumbersLoaded ? null : phoneNumbersError,
         // Timers that run this agent. Not part of the draft.
         schedules: schedulesSlice.data.map(scheduleForAj),
         schedules_loading:
           !notFound && !schedulesSlice.loaded && !schedulesSlice.error,
         schedules_error: schedulesSlice.loaded ? null : schedulesSlice.error,
         default_schedule_timezone: browserTimezone(),
+        // The one dialog Aj can open on this page: the confirmation that
+        // `delete_schedule` asks the user for.
+        open_dialog: scheduleToDelete
+          ? {
+              kind: "delete_schedule",
+              schedule_id: scheduleToDelete.schedule_id,
+              schedule: scheduleTitle(scheduleToDelete),
+              waiting_for:
+                "The user confirms or cancels in the dialog. Nothing is deleted until they confirm.",
+            }
+          : null,
         note:
-          "The set_* actions, edit_prompt, the tool actions and the filesystem actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. `attached_tools` is the tools on this draft, with their descriptions; the tools that could be attached are not listed on this page. Find a tool_id to attach with list_default_tools (built-in tools, by category) or list_tools (the organization's custom tools); an id that is in neither is rejected. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load.",
+          "The set_* actions, edit_prompt, the tool actions, the filesystem actions, the MCP connection actions and the integration actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Every agent has two models and can both chat and take voice calls: `draft.model_id` is the messaging model (text conversations) and `draft.voice_model_id` the voice model (voice calls, phone numbers included). null in either means the platform default, which `default_models` names when it is known. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. `attached_tools` is the tools on this draft, with their descriptions; the tools that could be attached are not listed on this page. Find a tool_id to attach with list_default_tools (built-in tools, by category) or list_tools (the organization's custom tools); an id that is in neither is rejected. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). attach_mcp_connection / detach_mcp_connection give the draft the tools selected on one of `available_mcp_connections` (named in `selected_tool_names`). attach_integration wires in one of `available_integrations` (a connected Google or Microsoft account): the integration_id goes into the draft prompt and the product's built-in tools onto the draft. `attached_integrations` are the ids the draft prompt mentions. `phone_numbers` are the numbers that answer calls for this agent. They are not part of the draft: attach or detach one with the organization-wide tool set_phone_number_agent, which takes effect at once; any agent can answer calls. While `phone_numbers_loading` is true that list is not complete yet. Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user, which `open_dialog` describes while it is open. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load." +
+          (mcpConnections.length > AJ_LIST_CAP || integrations.length > AJ_LIST_CAP
+            ? ` A list with a \`<list>_total\` beside it shows its first ${AJ_LIST_CAP} rows only, the attached ones among them; list_mcp_connections and list_integrations have every row.`
+            : ""),
       },
       actions: {
         set_name: {
@@ -654,8 +982,13 @@ export default function AgentBuilderPage() {
         },
         set_model_id: {
           description:
-            "Set the LLM model the agent uses. Use list_models to see allowed values.",
+            'Set the messaging model (`draft.model_id`): the LLM that answers text conversations. `value` is a `model` with kind "messaging" in `available_models`; list_models has prices. A voice model is rejected here: that is set_voice_model_id.',
           argsSchema: z.toJSONSchema(z.object({ value: z.string() })),
+        },
+        set_voice_model_id: {
+          description:
+            'Set the voice model (`draft.voice_model_id`): the model that runs voice calls, in the browser and on a phone number. `value` is a `model` with kind "voice" in `available_models`, or null for the platform default (`default_models.voice_model_id`). Only changes the draft; call save. A messaging model is rejected here: that is set_model_id.',
+          argsSchema: DRAFT_ARGS_SCHEMAS.voiceModelId,
         },
         set_is_public: {
           description: "Toggle whether the agent is publicly addressable.",
@@ -706,6 +1039,31 @@ export default function AgentBuilderPage() {
             "Detach a filesystem memory by removing its prompt snippet (tools are left attached).",
           argsSchema: z.toJSONSchema(FilesystemIdArgs),
         },
+        attach_mcp_connection: {
+          description:
+            "Attach one of the organization's MCP connections to the draft, as its switch in the MCP connections section does: the agent gets the tools selected on that connection. Only changes the draft; call save. An id that is not one of the organization's connections is rejected. Returns the connection as `mcp_connection`.",
+          argsSchema: DRAFT_ARGS_SCHEMAS.mcpConnectionId,
+        },
+        detach_mcp_connection: {
+          description:
+            "Detach an MCP connection from the draft. Only changes the draft; call save. The connection itself is kept.",
+          argsSchema: DRAFT_ARGS_SCHEMAS.mcpConnectionId,
+        },
+        set_realtime_voice: {
+          description:
+            "Set the voice the agent speaks with on voice calls (`draft.realtime_voice`), as the Voice picker under the Voice model selector does. It applies whichever voice model the agent uses. Only changes the draft; call save. Not the same as set_voice_id, which is the ElevenLabs voice.",
+          argsSchema: DRAFT_ARGS_SCHEMAS.realtimeVoice,
+        },
+        attach_integration: {
+          description:
+            "Wire a connected Google or Microsoft account into the draft: adds a paragraph to the draft prompt that gives the agent the integration_id, the product, the account and its access, and attaches that product's built-in tools. Only changes the draft; call save. Every tool of the product is attached, also for an integration with read access only (the result says so). A prompt that already mentions the id gets no second paragraph. Returns the ids in `tools_added`.",
+          argsSchema: DRAFT_ARGS_SCHEMAS.integrationId,
+        },
+        detach_integration: {
+          description:
+            "Remove the paragraph that attach_integration wrote for this integration from the draft prompt. Only changes the draft; call save. The product's tools stay attached (the result lists them). A mention of the id written elsewhere in the prompt is left alone and the result says so: remove that with edit_prompt.",
+          argsSchema: DRAFT_ARGS_SCHEMAS.integrationId,
+        },
         create_schedule: {
           description:
             "Create a schedule that runs this agent on a timer; each run starts a new conversation with the saved agent. Takes effect immediately: it is not part of the draft and needs no save. Without `message` the agent runs on its system prompt alone. If the agent uses prompt arguments (`draft.uses_prompt_args`, names in `draft.prompt_arg_names`), give each one a value in `prompt_args`: a name you leave out is not rejected, but its placeholder then stays in the system prompt as literal text on every run, and the result carries a `warning` naming it. For such an agent a key that is not one of its saved argument names is rejected. Returns the saved schedule as `schedule`.",
@@ -728,7 +1086,7 @@ export default function AgentBuilderPage() {
         },
       },
     }),
-    [agent_id, notFound, hydrating, form, toolsById, models, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems, schedulesSlice],
+    [agent_id, notFound, hydrating, form, toolsById, models, modelDefaults, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems, schedulesSlice, attachedMcpConnectionIds, mcpConnections, attachedIntegrationIds, integrations, integrationTypes, agentPhoneNumbers, savedAgentName, phoneNumbersLoaded, phoneNumbersError, scheduleToDelete],
   );
 
   useDoPageAction(
@@ -736,6 +1094,11 @@ export default function AgentBuilderPage() {
       if (!form) {
         return { ok: false, error: "agent draft not yet hydrated" };
       }
+      // The draft as it is now. It is ahead of `form` when an earlier call in
+      // the same turn changed it, so every action that builds on the draft's
+      // tools, prompt or connections reads it here: built on `form`, a tool
+      // added after attach_integration would drop the tools that one attached.
+      const liveDraft = () => useAgentBuilderStore.getState().form ?? form;
       switch (key) {
         case "set_name":
           setField("agent_name", String((args as { value: unknown }).value ?? ""));
@@ -771,9 +1134,60 @@ export default function AgentBuilderPage() {
             };
           }
         }
-        case "set_model_id":
-          setField("model_id", String((args as { value: unknown }).value ?? ""));
+        case "set_model_id": {
+          const value = String((args as { value: unknown }).value ?? "");
+          // The API refuses a voice model as the messaging model. A model the
+          // list does not have is left for the API to judge, as before.
+          const row = useModelsStore
+            .getState()
+            .data.find((m) => m.model === value);
+          if (isVoiceModel(row)) {
+            return {
+              ok: false,
+              error: `"${value}" is a voice model, so it cannot be the messaging model. Nothing was changed. Set it as the voice model with set_voice_model_id; set_model_id takes a model with kind "messaging" in \`available_models\`.`,
+            };
+          }
+          setField("model_id", value);
           return { ok: true };
+        }
+        case "set_voice_model_id": {
+          const parsed = VoiceModelIdArgs.safeParse(args);
+          if (!parsed.success) return invalidArgs(parsed.error);
+          const value = parsed.data.value;
+          if (value !== null) {
+            await useModelsStore
+              .getState()
+              .ensureLoaded()
+              .catch(() => {});
+            const modelList = useModelsStore.getState();
+            const row = modelList.data.find((m) => m.model === value);
+            if (!row && !modelList.loaded) {
+              return {
+                ok: false,
+                error: `The list of models could not be loaded${modelList.error ? ` (${modelList.error})` : ""}, so it cannot be checked that "${value}" is a voice model. Nothing was changed; try again.`,
+              };
+            }
+            if (!isVoiceModel(row)) {
+              return {
+                ok: false,
+                error: row
+                  ? `"${value}" is a messaging model, not a voice model. Nothing was changed. \`value\` must be a model with kind "voice" in \`available_models\`, or null for the platform default. A messaging model is set with set_model_id.`
+                  : `"${value}" is not a model the platform has. Nothing was changed. \`value\` must be a model with kind "voice" in \`available_models\`, or null for the platform default.`,
+              };
+            }
+            // A shut-down model can stay where it is saved, not be picked anew.
+            const saved = useAgentBuilderStore.getState().original?.voice_model_id;
+            if (row?.is_decommissioned && value !== saved) {
+              return {
+                ok: false,
+                error: `"${value}" has been shut down by its provider and can no longer be selected. Nothing was changed. \`value\` must be a model with kind "voice" in \`available_models\`, or null for the platform default.`,
+              };
+            }
+          }
+          const changed = liveDraft().voice_model_id !== value;
+          if (changed) setField("voice_model_id", value);
+          return { ok: true, changed, voice_model_id: value };
+        }
         case "set_is_public":
           setField("is_public", Boolean((args as { value: unknown }).value));
           return { ok: true };
@@ -801,17 +1215,18 @@ export default function AgentBuilderPage() {
         }
         case "set_tools": {
           const parsed = ToolIdsArgs.parse(args);
-          const refused = await checkToolIds(parsed.tool_ids, form.tools);
+          const refused = await checkToolIds(parsed.tool_ids, liveDraft().tools);
           if (refused) return refused;
           setField("tools", parsed.tool_ids);
           return { ok: true };
         }
         case "add_tool": {
           const parsed = SingleToolIdArgs.parse(args);
-          const refused = await checkToolIds([parsed.tool_id], form.tools);
+          const refused = await checkToolIds([parsed.tool_id], liveDraft().tools);
           if (refused) return refused;
-          if (!form.tools.includes(parsed.tool_id)) {
-            setField("tools", [...form.tools, parsed.tool_id]);
+          const attached = liveDraft().tools;
+          if (!attached.includes(parsed.tool_id)) {
+            setField("tools", [...attached, parsed.tool_id]);
           }
           return { ok: true };
         }
@@ -819,7 +1234,7 @@ export default function AgentBuilderPage() {
           const parsed = SingleToolIdArgs.parse(args);
           setField(
             "tools",
-            form.tools.filter((id) => id !== parsed.tool_id),
+            liveDraft().tools.filter((id) => id !== parsed.tool_id),
           );
           return { ok: true };
         }
@@ -829,10 +1244,11 @@ export default function AgentBuilderPage() {
             (f) => f.filesystem_id === parsed.filesystem_id,
           );
           if (!fs) return { ok: false, error: "unknown filesystem_id" };
-          setField("prompt", attachFilesystemToPrompt(form.prompt, fs));
+          const draft = liveDraft();
+          setField("prompt", attachFilesystemToPrompt(draft.prompt, fs));
           setField(
             "tools",
-            unionToolIds(form.tools, filesystemToolIds(defaultTools)),
+            unionToolIds(draft.tools, filesystemToolIds(defaultTools)),
           );
           return { ok: true };
         }
@@ -840,9 +1256,206 @@ export default function AgentBuilderPage() {
           const parsed = FilesystemIdArgs.parse(args);
           setField(
             "prompt",
-            detachFilesystemFromPrompt(form.prompt, parsed.filesystem_id),
+            detachFilesystemFromPrompt(
+              liveDraft().prompt,
+              parsed.filesystem_id,
+            ),
           );
           return { ok: true };
+        }
+        // The MCP connection, voice and integration actions read the
+        // live stores as well as the live draft: Aj often makes several of
+        // these calls in one turn, before this handler is re-registered.
+        case "attach_mcp_connection": {
+          const parsed = McpConnectionIdArgs.safeParse(args);
+          if (!parsed.success) return invalidArgs(parsed.error);
+          const found = await findMcpConnection(
+            parsed.data.mcp_connection_id.trim(),
+          );
+          if ("ok" in found) return found;
+          const attached = liveDraft().mcp_connections;
+          const already = attached.includes(found.mcp_connection_id);
+          if (!already) {
+            setField("mcp_connections", [...attached, found.mcp_connection_id]);
+          }
+          const connection = mcpConnectionForAj(found);
+          const notes = [
+            ...(already ? ["It was attached to the draft already."] : []),
+            ...(connection.selected_tool_count === 0
+              ? [
+                  "This connection has no tools selected, so it gives the agent nothing yet: select its tools with set_mcp_connection_tools.",
+                ]
+              : []),
+          ];
+          return {
+            ok: true,
+            changed: !already,
+            mcp_connection: connection,
+            ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+          };
+        }
+        case "detach_mcp_connection": {
+          const parsed = McpConnectionIdArgs.safeParse(args);
+          if (!parsed.success) return invalidArgs(parsed.error);
+          const id = parsed.data.mcp_connection_id.trim();
+          const attached = liveDraft().mcp_connections;
+          if (attached.includes(id)) {
+            // An id on the draft can always be taken off, even one the
+            // dashboard no longer resolves.
+            setField(
+              "mcp_connections",
+              attached.filter((other) => other !== id),
+            );
+            return { ok: true, changed: true, mcp_connection_id: id };
+          }
+          const found = await findMcpConnection(id);
+          if ("ok" in found) return found;
+          return {
+            ok: true,
+            changed: false,
+            mcp_connection_id: id,
+            note: "It was not attached to the draft.",
+          };
+        }
+        case "set_realtime_voice": {
+          const raw = (args as { value?: unknown } | null | undefined)?.value;
+          const value = typeof raw === "string" ? raw.trim().toLowerCase() : raw;
+          if (typeof value === "string" && !REALTIME_VOICE_IDS.includes(value)) {
+            return {
+              ok: false,
+              error: `"${String(raw)}" is not a realtime voice. Nothing was changed. \`value\` must be one of ${REALTIME_VOICE_IDS.join(", ")} (\`available_realtime_voices\` describes them), or null to clear the choice.`,
+            };
+          }
+          const parsed = RealtimeVoiceArgs.safeParse({ ...args, value });
+          if (!parsed.success) return invalidArgs(parsed.error);
+          // Every agent has a voice model, so the picker is always there and
+          // the voice is never refused for the agent's models.
+          const draft = liveDraft();
+          const changed = draft.realtime_voice !== parsed.data.value;
+          if (changed) setField("realtime_voice", parsed.data.value);
+          return { ok: true, changed, realtime_voice: parsed.data.value };
+        }
+        case "attach_integration": {
+          const parsed = IntegrationIdArgs.safeParse(args);
+          if (!parsed.success) return invalidArgs(parsed.error);
+          const found = await findIntegration(parsed.data.integration_id.trim());
+          if ("ok" in found) return found;
+          // The product's tools come from the API's list; the type's display
+          // name does too, with a readable form of the key as the fallback.
+          await Promise.allSettled([
+            useDefaultToolsStore.getState().ensureLoaded(),
+            useIntegrationTypesStore.getState().ensureLoaded(),
+          ]);
+          const builtIn = useDefaultToolsStore.getState();
+          const types = useIntegrationTypesStore.getState().data;
+          const integration = integrationForAj(found, types);
+          const { product } = integration;
+          if (!builtIn.loaded) {
+            return {
+              ok: false,
+              error: `The list of built-in tools could not be loaded${builtIn.error ? ` (${builtIn.error})` : ""}, so the ${product} tools cannot be attached. Nothing was changed; try again.`,
+            };
+          }
+          const productToolIds = integrationToolIds(found.type, builtIn.data, types);
+          const draft = liveDraft();
+          const prompt = attachIntegrationToPrompt(draft.prompt, found, product);
+          const promptChanged = prompt !== draft.prompt;
+          const toolsAdded = productToolIds.filter(
+            (id) => !draft.tools.includes(id),
+          );
+          if (promptChanged) setField("prompt", prompt);
+          if (toolsAdded.length > 0) {
+            setField("tools", unionToolIds(draft.tools, productToolIds));
+          }
+          const notes = [
+            ...(promptChanged
+              ? []
+              : [
+                  "The draft prompt already mentions this integration_id, so no paragraph was added.",
+                ]),
+            ...(productToolIds.length === 0
+              ? [
+                  `The built-in tools have none for ${product}, so no tools were attached.`,
+                ]
+              : isReadOnlyAccess(found.access)
+                ? [
+                    // `/default-tools` does not say which tools only read.
+                    `This integration has read access only. The dashboard has no data that tells the ${product} tools that read from those that write, so all ${productToolIds.length} are on the draft, and the ones that create, change, send or delete will fail with this account. list_default_tools with category "${integrationToolCategory(found.type, types)}" describes each; take the ones the agent should not have off with remove_tool.`,
+                  ]
+                : []),
+            ...(found.status === "needs_reauth"
+              ? [
+                  "This integration needs to be reconnected (status needs_reauth): its tools fail until the user reconnects the account on /app/integrations.",
+                ]
+              : []),
+          ];
+          return {
+            ok: true,
+            changed: promptChanged || toolsAdded.length > 0,
+            integration,
+            prompt_changed: promptChanged,
+            tools_added: toolsAdded,
+            ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+          };
+        }
+        case "detach_integration": {
+          const parsed = IntegrationIdArgs.safeParse(args);
+          if (!parsed.success) return invalidArgs(parsed.error);
+          const id = parsed.data.integration_id.trim();
+          if (!promptMentionsIntegration(liveDraft().prompt, id)) {
+            // Nothing to detach. Say so, unless the id is no integration at all.
+            const found = await findIntegration(id);
+            if ("ok" in found) return found;
+            return {
+              ok: true,
+              changed: false,
+              integration_id: id,
+              note: "The draft prompt does not mention this integration_id, so there was nothing to detach.",
+            };
+          }
+          const draft = liveDraft();
+          const detached = detachIntegrationFromPrompt(draft.prompt, id);
+          if (detached.removed === 0) {
+            return {
+              ok: false,
+              error: `The draft prompt mentions the integration_id "${id}" only in text that attach_integration did not write, and this action leaves such text alone. Nothing was changed. If the agent should stop using the account, remove the mention with edit_prompt.`,
+            };
+          }
+          setField("prompt", detached.prompt);
+          // The tools stay, as with detach_filesystem. Name them when the
+          // integration is still known, so Aj can take them off if it should.
+          const known = useIntegrationsStore
+            .getState()
+            .data.find((i) => i.integration_id === id);
+          const types = useIntegrationTypesStore.getState().data;
+          const productToolIds = known
+            ? integrationToolIds(
+                known.type,
+                useDefaultToolsStore.getState().data,
+                types,
+              )
+            : [];
+          const toolsLeft = draft.tools.filter((t) => productToolIds.includes(t));
+          const notes = [
+            ...(detached.stillMentioned
+              ? [
+                  "The id is still written elsewhere in the draft prompt, in text that attach_integration did not write; remove it with edit_prompt if the agent should stop using the account.",
+                ]
+              : []),
+            ...(known && toolsLeft.length > 0
+              ? [
+                  `The ${integrationTypeLabel(known.type, types)} tools are still attached (\`tools_left_attached\`); take them off with remove_tool or set_tools if the agent no longer needs them.`,
+                ]
+              : []),
+          ];
+          return {
+            ok: true,
+            changed: true,
+            integration_id: id,
+            still_mentioned: detached.stillMentioned,
+            tools_left_attached: toolsLeft,
+            ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+          };
         }
         case "save": {
           // Read the live store: `save` often follows a set_* call in the
@@ -851,7 +1464,9 @@ export default function AgentBuilderPage() {
           if (!store.isDirty()) {
             return { ok: true, saved: false, note: "There were no unsaved changes." };
           }
-          const savedFields = Object.keys(store.changedFields());
+          // What is sent, which for an agent saved before it had a voice
+          // model of its own is both models when either changed.
+          const savedFields = Object.keys(store.savePatch());
           await store.save();
           const { saveError: failed } = useAgentBuilderStore.getState();
           if (failed) return { ok: false, error: failed };
@@ -862,7 +1477,7 @@ export default function AgentBuilderPage() {
         // it in the same turn, before this handler is re-registered.
         case "create_schedule": {
           const parsed = CreateScheduleArgs.safeParse(args);
-          if (!parsed.success) return invalidScheduleArgs(parsed.error);
+          if (!parsed.success) return invalidArgs(parsed.error);
           const expression = parsed.data.schedule_expression.trim();
           if (!isPlausibleExpression(expression)) {
             return { ok: false, error: SCHEDULE_EXPRESSION_ERROR };
@@ -890,7 +1505,7 @@ export default function AgentBuilderPage() {
         }
         case "update_schedule": {
           const parsed = UpdateScheduleArgs.safeParse(args);
-          if (!parsed.success) return invalidScheduleArgs(parsed.error);
+          if (!parsed.success) return invalidArgs(parsed.error);
           const { schedule_id, ...fields } = parsed.data;
           const found = await findAgentSchedule(agent_id, schedule_id);
           if ("ok" in found) return found;
@@ -934,7 +1549,7 @@ export default function AgentBuilderPage() {
         }
         case "delete_schedule": {
           const parsed = ScheduleIdArgs.safeParse(args);
-          if (!parsed.success) return invalidScheduleArgs(parsed.error);
+          if (!parsed.success) return invalidArgs(parsed.error);
           const found = await findAgentSchedule(agent_id, parsed.data.schedule_id);
           if ("ok" in found) return found;
           // Deleting is the user's decision: only open the confirmation.
@@ -982,8 +1597,23 @@ export default function AgentBuilderPage() {
   }
 
   const dirty = isDirty();
-  const sessionModel = models.find((m) => m.model === form.model_id);
-  const isRealtime = !!sessionModel?.is_realtime;
+  // The form holds the messaging model in `model_id` and the voice model in
+  // `voice_model_id` (the store moves a voice row out of `model_id` when it
+  // opens an agent saved before it had both). Read through the same helper
+  // as everywhere else, which also covers a form opened before the models
+  // list was in.
+  const agentModels = resolveAgentModels(form, models, modelDefaults);
+  const voiceModelSelection =
+    agentModels.voiceModelId ??
+    (agentModels.isLegacy ? agentModels.effectiveVoiceModelId : null);
+  const defaultVoiceModelLabel = defaultModelLabel(modelDefaults?.voice_model_id);
+  const modelById = (id: string | null) =>
+    id ? models.find((m) => m.model === id) : undefined;
+
+  function openSessionConfig(kind: SessionKind) {
+    setSessionKind(kind);
+    setConfigOpen(true);
+  }
 
   async function onDelete() {
     setDeleting(true);
@@ -994,14 +1624,6 @@ export default function AgentBuilderPage() {
       setDeleting(false);
     }
   }
-
-  // The schedule Aj asked to delete, read live so the dialog closes by itself
-  // if it is deleted some other way while the question is open.
-  const scheduleToDelete = scheduleDeleteRequestId
-    ? (schedulesSlice.data.find(
-        (s) => s.schedule_id === scheduleDeleteRequestId,
-      ) ?? null)
-    : null;
 
   async function onConfirmScheduleDelete() {
     if (!scheduleToDelete) return;
@@ -1036,28 +1658,33 @@ export default function AgentBuilderPage() {
         onDiscard={discard}
         onSave={save}
         extraActions={
+          // Both are always offered: the messaging model answers a chat and
+          // the voice model a call, and each has a platform default.
           <span
-            title={
-              dirty
-                ? "Save changes to start a session"
-                : !form.model_id
-                  ? "Select a model to start a session"
-                  : undefined
-            }
+            className="flex items-center gap-1.5 sm:gap-2"
+            title={dirty ? "Save changes to start a session" : undefined}
           >
             <Button
               variant="outline"
               size="sm"
               className="sm:h-9 sm:px-4"
-              disabled={dirty || !form.model_id}
-              onClick={() => setConfigOpen(true)}
+              disabled={dirty}
+              aria-label="Chat"
+              onClick={() => openSessionConfig("chat")}
             >
-              {isRealtime ? (
-                <Mic className="size-4" />
-              ) : (
-                <MessageSquare className="size-4" />
-              )}
-              {isRealtime ? "Voice call" : "Chat"}
+              <MessageSquare className="size-4" />
+              <span className="hidden sm:inline">Chat</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="sm:h-9 sm:px-4"
+              disabled={dirty}
+              aria-label="Voice call"
+              onClick={() => openSessionConfig("voice")}
+            >
+              <Mic className="size-4" />
+              <span className="hidden sm:inline">Voice call</span>
             </Button>
           </span>
         }
@@ -1077,66 +1704,119 @@ export default function AgentBuilderPage() {
         </div>
       </div>
 
-      <BuilderSection title="Model" description="LLM that powers this agent.">
-        <Select
-          value={form.model_id}
-          onValueChange={(v) =>
-            setField("model_id", typeof v === "string" ? v : null)
-          }
-        >
-          <SelectTrigger className="w-full">
-            <SelectValue placeholder="Select a model" />
-          </SelectTrigger>
-          <SelectContent>
-            {selectableModels(models, form.model_id).map((m) => (
-              <SelectItem key={m.model} value={m.model}>
-                {m.model}{" "}
-                <span className="text-muted-foreground text-xs">
-                  ({m.model_provider}
-                  {m.is_decommissioned ? ", decommissioned" : ""})
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {models.find((m) => m.model === form.model_id)?.is_decommissioned && (
-          <div
-            role="alert"
-            className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+      <BuilderSection
+        title="Models"
+        description="The model that answers in text and the model that runs voice calls. Every agent can do both."
+      >
+        <div className="space-y-2">
+          <Label htmlFor="messaging-model">Messaging model</Label>
+          <p className="text-muted-foreground text-xs">
+            Answers chats, scheduled runs and messages from other agents.
+          </p>
+          <Select
+            value={agentModels.messagingModelId}
+            onValueChange={(v) =>
+              setField("model_id", typeof v === "string" ? v : null)
+            }
           >
-            <Info className="text-destructive mt-0.5 size-4 shrink-0" />
-            <p className="text-sm">
-              {form.model_id} has been shut down by its provider. Conversations
-              with this agent fail until you choose another model.
-            </p>
-          </div>
-        )}
-        {(() => {
-          const selectedModel = models.find((m) => m.model === form.model_id);
-          if (!selectedModel?.is_realtime) return null;
-          return (
-            <>
-              <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 dark:border-blue-900 dark:bg-blue-950/40">
-                <Info className="text-blue-600 dark:text-blue-400 mt-0.5 size-4 shrink-0" />
-                <p className="text-sm text-blue-800 dark:text-blue-200">
-                  This is a realtime model. It&apos;s only available through voice
-                  conversations and uses OpenAI&apos;s Realtime API for low-latency
-                  speech-to-speech interaction.
-                </p>
-              </div>
-              <div className="space-y-2">
-                <Label>Realtime Voice</Label>
-                <p className="text-muted-foreground text-xs">
-                  Choose the voice your agent will use. Click to select and hear a preview.
-                </p>
-                <RealtimeVoiceSelector
-                  value={form.realtime_voice}
-                  onChange={(v) => setField("realtime_voice", v)}
-                />
-              </div>
-            </>
-          );
-        })()}
+            <SelectTrigger
+              id="messaging-model"
+              className="w-full"
+              aria-label="Messaging model"
+            >
+              {/* An agent that names no messaging model runs on the platform's. */}
+              <SelectValue placeholder={defaultModelLabel(modelDefaults?.model_id)} />
+            </SelectTrigger>
+            <SelectContent>
+              {messagingModelOptions(models, agentModels.messagingModelId).map((m) => (
+                <SelectItem key={m.model} value={m.model}>
+                  {m.model}{" "}
+                  <span className="text-muted-foreground text-xs">
+                    ({m.model_provider}
+                    {m.is_decommissioned ? ", decommissioned" : ""})
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {modelById(agentModels.messagingModelId)?.is_decommissioned && (
+            <div
+              role="alert"
+              className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+            >
+              <Info className="text-destructive mt-0.5 size-4 shrink-0" />
+              <p className="text-sm">
+                {agentModels.messagingModelId} has been shut down by its provider.
+                Text conversations with this agent fail until you choose another
+                messaging model.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="voice-model">Voice model</Label>
+          <p className="text-muted-foreground text-xs">
+            Runs voice calls, in the browser and on a phone number. During a
+            call it answers by itself: the messaging model is not used.
+          </p>
+          <Select
+            value={voiceModelSelection ?? DEFAULT_VOICE_MODEL_OPTION}
+            onValueChange={(v) =>
+              setField(
+                "voice_model_id",
+                typeof v === "string" && v !== DEFAULT_VOICE_MODEL_OPTION ? v : null
+              )
+            }
+          >
+            <SelectTrigger id="voice-model" className="w-full" aria-label="Voice model">
+              <SelectValue>
+                {(value) =>
+                  typeof value !== "string" || value === DEFAULT_VOICE_MODEL_OPTION
+                    ? defaultVoiceModelLabel
+                    : value
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_VOICE_MODEL_OPTION}>
+                {defaultVoiceModelLabel}
+              </SelectItem>
+              {voiceModelOptions(models, voiceModelSelection).map((m) => (
+                <SelectItem key={m.model} value={m.model}>
+                  {m.model}{" "}
+                  <span className="text-muted-foreground text-xs">
+                    ({m.model_provider}
+                    {m.is_decommissioned ? ", decommissioned" : ""})
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {modelById(voiceModelSelection)?.is_decommissioned && (
+            <div
+              role="alert"
+              className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+            >
+              <Info className="text-destructive mt-0.5 size-4 shrink-0" />
+              <p className="text-sm">
+                {voiceModelSelection} has been shut down by its provider. Voice
+                calls with this agent fail until you choose another voice model.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <Label>Voice</Label>
+          <p className="text-muted-foreground text-xs">
+            The voice your agent speaks with on calls. Click to select and hear a preview.
+          </p>
+          <RealtimeVoiceSelector
+            value={form.realtime_voice}
+            onChange={(v) => setField("realtime_voice", v)}
+          />
+        </div>
       </BuilderSection>
 
       <BuilderSection
@@ -1386,11 +2066,7 @@ export default function AgentBuilderPage() {
         usesPromptArgs={form.uses_prompt_args}
       />
 
-      <AgentPhoneNumberSection
-        agentId={agent_id}
-        // Unknown until the models list is in; then "is the picked model realtime".
-        realtime={modelsLoaded ? isRealtime : null}
-      />
+      <AgentPhoneNumberSection agentId={agent_id} />
 
       <BuilderSection
         title="MCP connections"
@@ -1591,7 +2267,7 @@ export default function AgentBuilderPage() {
       <StartSessionDialog
         open={configOpen}
         onOpenChange={setConfigOpen}
-        isRealtime={isRealtime}
+        kind={sessionKind}
         usesPromptArgs={form.uses_prompt_args}
         promptArgNames={form.prompt_arg_names}
         onStart={(config) => {
@@ -1601,28 +2277,20 @@ export default function AgentBuilderPage() {
         }}
       />
 
-      {sessionOpen &&
-        sessionConfig &&
-        (isRealtime ? (
-          <AgentVoiceSessionDialog
-            open={sessionOpen}
-            onOpenChange={setSessionOpen}
-            agentId={agent_id}
-            agentName={form.agent_name}
-            promptArgs={sessionConfig.promptArgs}
-            userDefined={sessionConfig.userDefined}
-          />
-        ) : (
-          <AgentChatSessionDialog
-            open={sessionOpen}
-            onOpenChange={setSessionOpen}
-            agentId={agent_id}
-            agentName={form.agent_name}
-            agentSpeaksFirst={form.agent_speaks_first}
-            promptArgs={sessionConfig.promptArgs}
-            userDefined={sessionConfig.userDefined}
-          />
-        ))}
+      {/* One dialog for both: a chat that can take a call, opened in a call
+          when "Voice call" was clicked. */}
+      {sessionOpen && sessionConfig && (
+        <AgentChatSessionDialog
+          open={sessionOpen}
+          onOpenChange={setSessionOpen}
+          agentId={agent_id}
+          agentName={form.agent_name}
+          agentSpeaksFirst={form.agent_speaks_first}
+          promptArgs={sessionConfig.promptArgs}
+          userDefined={sessionConfig.userDefined}
+          startInCall={sessionKind === "voice"}
+        />
+      )}
     </div>
   );
 }

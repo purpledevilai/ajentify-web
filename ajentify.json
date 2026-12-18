@@ -9,7 +9,7 @@
     },
     "list_agents": {
       "name": "list_agents",
-      "description": "List every agent in the user's current organization, in full: agent_id, agent_name, agent_description, prompt, model_id, tools (tool ids), mcp_connections (connection ids), is_public, agent_speaks_first, prompt-argument settings, voice settings, and stage_id / logical_name when the agent was deployed from a manifest. Prompts make this result large; when you only need the agent the user is looking at, read the page instead.",
+      "description": "List every agent in the user's current organization, in full: agent_id, agent_name, agent_description, prompt, model_id (the messaging model), voice_model_id (the voice model; empty means the platform default), tools (tool ids), mcp_connections (connection ids), is_public, agent_speaks_first, prompt-argument settings, voice settings, and stage_id / logical_name when the agent was deployed from a manifest. Prompts make this result large; when you only need the agent the user is looking at, read the page instead.",
       "is_client_side_tool": true
     },
     "list_tools": {
@@ -64,7 +64,7 @@
     },
     "list_phone_numbers": {
       "name": "list_phone_numbers",
-      "description": "List the phone numbers registered in the user's current organization. A number routes incoming calls to one agent, which must be on a realtime model. Each entry has phone_number_id, phone_number (E.164), friendly_name, provider, ownership, and agent_id / agent_name of the agent that answers (both null when no agent is attached, in which case callers hear a short message and the call ends). Twilio credentials and account identifiers are never included.",
+      "description": "List the phone numbers registered in the user's current organization. A number routes incoming calls to one agent; any agent can answer, on its voice model. Each entry has phone_number_id, phone_number (E.164), friendly_name, provider, ownership, and agent_id / agent_name of the agent that answers (both null when no agent is attached, in which case callers hear a short message and the call ends). Twilio credentials and account identifiers are never included.",
       "is_client_side_tool": true
     },
     "list_schedules": {
@@ -165,7 +165,302 @@
     },
     "list_models": {
       "name": "list_models",
-      "description": "List the models an agent or SRE can run on. `model` is the value to use as a model_id. Each entry also has model_provider, context_window_size, token prices in USD per million tokens, and is_realtime. Only a realtime model can take voice calls, so an agent needs one before a phone number can be attached to it.",
+      "description": "List the models an agent or SRE can run on. Each entry has `model` (the id), `kind`, model_provider, context_window_size and token prices in USD per million tokens. `kind` says what a model is for: a \"messaging\" model answers text and is the value of an agent's model_id or an SRE's model_id; a \"voice\" model (is_realtime true) runs voice calls and is the value of an agent's voice_model_id only. Every agent has both: it can chat and take voice calls, and an agent that names no voice model uses the platform's default one.",
+      "is_client_side_tool": true
+    },
+    "create_filesystem": {
+      "name": "create_filesystem",
+      "description": "Create a filesystem in the user's current organization: a persistent tree of described folders and text files that agents are given as memory. Takes effect immediately, from any page, and does not move the user to another page. Returns `filesystem` with filesystem_id, name, description and root_path, the '/<filesystem_id>' path every other filesystem tool starts from. The new filesystem is empty: add folders with create_filesystem_folder and files with write_filesystem_file. Creating it does not give it to an agent: that is the attach_filesystem action on the agent's page. A failure comes back as {ok: false, error, code} and nothing is created.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A short name the user will recognise the filesystem by, for example 'Support knowledge base'. At most 120 characters."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the filesystem holds, in a sentence or two. It is also the description of the root folder, which an agent reads first."
+          }
+        },
+        "required": ["name", "description"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "read_filesystem_path": {
+      "name": "read_filesystem_path",
+      "description": "Read a folder or a file of a filesystem, from any page. Changes nothing. A folder returns type 'folder', path, description and `children`, each with path, name, type and either description (a folder) or size_bytes (a file); at most 200 children come back per call, with child_count and next_offset. A file returns type 'file', path, `content`, size_bytes, updated_at, total_chars, offset and next_offset. At most 20,000 characters of a file come back per call: a cut ends with a line that is not part of the file, '…[truncated: first N of M characters shown]', or from a later offset '…[truncated: N of M characters shown, starting at offset K]'. To continue, pass next_offset as `offset`; next_offset is null when the end was reached. A failure comes back as {ok: false, error, code}, with code 'not_found' when nothing is at the path or the filesystem is not in this organization.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder or file to read. '/<filesystem_id>' is a filesystem's root folder (its root_path from list_filesystems) and '/<filesystem_id>/notes/todo.md' a file in it."
+          },
+          "offset": {
+            "type": ["integer", "null"],
+            "description": "Where to start, counting from 0: for a file the character, for a folder the index of the first child. Defaults to 0. Pass the next_offset of the previous call to continue."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "create_filesystem_folder": {
+      "name": "create_filesystem_folder",
+      "description": "Create a folder in a filesystem, with the description an agent reads to decide whether to open it. Takes effect immediately, from any page. When a folder already exists at the path its description is replaced and `created` is false; on a filesystem's root path this replaces the filesystem's description. Returns `folder` with path and description, `created`, and `parents_created` when `create_parents` made folders above it: those have an empty description, so call this tool on each of them to describe it. A failure comes back as {ok: false, error, code} and nothing changes; code 'parent_not_found' means a folder above it does not exist.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The full path of the folder, starting with the filesystem's root_path, for example '/<filesystem_id>/customers/acme'."
+          },
+          "description": {
+            "type": "string",
+            "description": "What belongs in this folder, in a sentence. An agent sees it next to the folder's name when it lists the parent folder."
+          },
+          "create_parents": {
+            "type": ["boolean", "null"],
+            "description": "Set true to also create the folders above this one that do not exist yet, with empty descriptions. Defaults to false."
+          }
+        },
+        "required": ["path", "description"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "write_filesystem_file": {
+      "name": "write_filesystem_file",
+      "description": "Write a text file in a filesystem: creates it, or replaces the whole content of a file that already exists at the path, so what was in it is lost. Takes effect immediately, from any page. Returns `file` with path, size_bytes and updated_at, and `created`, which is false when an existing file was replaced. To change part of a file use edit_filesystem_file. Never write back text that read_filesystem_path cut: the rest of the file would be lost. A file holds at most 256 KB of UTF-8 text. A failure comes back as {ok: false, error, code} and nothing is written; code 'parent_not_found' means its folder does not exist.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The full path of the file, starting with the filesystem's root_path, for example '/<filesystem_id>/notes/todo.md'. Use a .md name for markdown."
+          },
+          "content": {
+            "type": "string",
+            "description": "The whole text of the file. It replaces everything in a file that already exists at the path."
+          },
+          "create_parents": {
+            "type": ["boolean", "null"],
+            "description": "Set true to also create the folders in the path that do not exist yet, with empty descriptions. Defaults to false."
+          }
+        },
+        "required": ["path", "content"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "edit_filesystem_file": {
+      "name": "edit_filesystem_file",
+      "description": "Change part of an existing text file in a filesystem with anchored edits, without sending the whole file. Takes effect immediately, from any page. All or nothing: when one edit fails nothing is written and the result is {ok: false, error, code, details}, where code is 'target_not_found', 'ambiguous_target', 'invalid_edit' or 'empty_edits' and details.edit_index says which edit. Code 'conflict' means the file was saved by someone else in the meantime and nothing was written: call it again. Returns `file` with path, size_bytes and updated_at, and `summary`, the number of edits of each kind that were applied.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The full path of the file to edit, starting with the filesystem's root_path, for example '/<filesystem_id>/notes/todo.md'."
+          },
+          "edits": {
+            "type": "array",
+            "minItems": 1,
+            "x-ajentify-type": "edits",
+            "description": "Ordered, all-or-nothing text edits. Each target/anchor must occur EXACTLY once in the text (matching is exact, case- and whitespace-sensitive); include enough surrounding text to make it unique. A later edit may reference text produced by an earlier one.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operation"],
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "enum": ["replace", "insert_before", "insert_after", "delete"]
+                },
+                "target": {
+                  "type": "string",
+                  "description": "Exact existing text to replace or delete (replace, delete)."
+                },
+                "anchor": {
+                  "type": "string",
+                  "description": "Exact existing text to insert next to (insert_before, insert_after)."
+                },
+                "content": {
+                  "type": "string",
+                  "description": "New text (replace, insert_before, insert_after)."
+                }
+              }
+            }
+          }
+        },
+        "required": ["path", "edits"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "move_filesystem_path": {
+      "name": "move_filesystem_path",
+      "description": "Move or rename a file, or a folder with everything in it, inside one filesystem. Takes effect immediately, from any page. `destination_path` is the full new path, not the folder to move into, and nothing may exist there yet. Returns source_path, destination_path and type ('file' or 'folder'), and `parents_created` when `create_parents` made folders. Agent prompts and files that mention the old path are not rewritten. A failure comes back as {ok: false, error, code} and nothing moves; code is 'source_not_found', 'destination_exists', 'parent_not_found' or 'invalid_move'.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source_path": {
+            "type": "string",
+            "description": "The file or folder to move, starting with the filesystem's root_path, for example '/<filesystem_id>/notes/todo.md'."
+          },
+          "destination_path": {
+            "type": "string",
+            "description": "The full new path in the same filesystem, for example '/<filesystem_id>/archive/todo.md'. Changing only the last part renames."
+          },
+          "create_parents": {
+            "type": ["boolean", "null"],
+            "description": "Set true to also create the folders of the destination that do not exist yet, with empty descriptions. Defaults to false."
+          }
+        },
+        "required": ["source_path", "destination_path"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "create_mcp_connection": {
+      "name": "create_mcp_connection",
+      "description": "Connect an external MCP server to the active organization by its URL. A server that needs no sign-in is connected immediately: the connection is created with every tool the server offers selected (or only `tool_names`), and the result has `mcp_connection` (id, name, the server's host, the selected tools) and `available_tools` (the name and a shortened description of every tool the server offers). A server that requires an OAuth sign-in is not connected by this call: the dashboard opens the New MCP connection page with the name and URL filled in and the result has `status: \"waiting_for_user\"`. The user clicks Connect there and signs in at the server; after that the connection exists with no tools selected, list_mcp_connections finds it and set_mcp_connection_tools chooses its tools. Never ask the user to paste a URL that contains a key or token into the chat: when the server's URL carries a secret, navigate to /app/mcp-connections/new?name=<name> instead and the user types the URL on the page. A connection's tools reach an agent only once the connection is attached to that agent.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The label the connection gets in the dashboard, usually the server's product name, e.g. \"Linear\"."
+          },
+          "mcp_url": {
+            "type": "string",
+            "description": "The full https:// (or http://) URL of the MCP server's endpoint, e.g. \"https://mcp.example.com/mcp\". Must not be a URL that contains a key or token."
+          },
+          "tool_names": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the server's tools to select. null selects every tool the server offers; an empty list selects none. A name the server does not offer fails the call, creates nothing, and the error lists the names that exist. Ignored when the server requires a sign-in."
+          }
+        },
+        "required": ["name", "mcp_url"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "list_mcp_server_tools": {
+      "name": "list_mcp_server_tools",
+      "description": "Ask the server of an MCP connection which tools it offers now. Read-only: nothing is changed. Returns `mcp_connection_id`, `selected` (the names of the tools the connection exposes to agents today), `available_tools` (the name and a shortened description of every tool the server offers) and `needs_reauth`. When `needs_reauth` is true the server refused the stored sign-in: `available_tools` is then only the saved selection, and the user has to reconnect on the connection's page, /app/mcp-connections/<mcp_connection_id>, with its Reconnect button.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "mcp_connection_id": {
+            "type": "string",
+            "description": "The id of the MCP connection, as returned by list_mcp_connections or create_mcp_connection."
+          }
+        },
+        "required": ["mcp_connection_id"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "set_mcp_connection_tools": {
+      "name": "set_mcp_connection_tools",
+      "description": "Replace the set of tools an MCP connection exposes to agents. Takes effect immediately for every agent the connection is attached to. `tool_names` is the complete new selection, not an addition: a tool left out is deselected. Every name must be a tool the server offers (list_mcp_server_tools returns them); with an unknown name nothing is changed and the error lists the names that exist. Returns `mcp_connection` with the new selection, and a `note` when the connection is managed by a stage, whose next deploy sets the selection back to its manifest.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "mcp_connection_id": {
+            "type": "string",
+            "description": "The id of the MCP connection, as returned by list_mcp_connections or create_mcp_connection."
+          },
+          "tool_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of all the tools the connection should expose from now on. An empty list deselects every tool."
+          }
+        },
+        "required": ["mcp_connection_id", "tool_names"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "connect_integration": {
+      "name": "connect_integration",
+      "description": "Start connecting a Google or Microsoft account for one product in the user's current organization. Checks the product and the access, goes to /app/integrations and opens the connect dialog there with both already filled in. It connects nothing by itself and waits for the user: they click Continue in the dialog and approve the access at Google or Microsoft, which only they can do, and the browser leaves the dashboard for that and returns to /app/integrations. Returns {ok: true, status: \"waiting_for_user\", user_action, then, type, label, provider, access, page}; tell the user what user_action says. Once they are back, list_integrations shows the new integration and its integration_id, the value that goes in an agent's prompt. An unknown type, or an access the product does not offer, returns {ok: false, error} listing the valid values, and nothing is opened. Connecting a product again with another account adds a separate integration; to restore an integration whose status is needs_reauth, connect its type again and have the user sign in with the same account.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "The product to connect: gmail, google_calendar, google_sheets, google_docs, google_drive or outlook."
+          },
+          "access": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string",
+              "enum": ["read", "write"]
+            },
+            "description": "What agents may do in the account: read (search, list and read), write (create, edit and send) or both. Null asks for everything the product offers. Ask for no more than the user wants."
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "register_phone_number": {
+      "name": "register_phone_number",
+      "description": "Start registering a Twilio phone number the user already owns, in the user's current organization. Checks that the number is E.164 and not registered yet and, when agent_id is given, that the agent exists; then goes to /app/phone-numbers and opens the connect dialog there with the number, friendly name, agent and Account SID already filled in. It registers nothing by itself and waits for the user: they type their Twilio Auth Token into the dialog and click Connect. The auth token is a secret: this tool has no argument for it, and you must never ask the user for it in the chat, never repeat it and never pass it to any tool. Returns {ok: true, status: \"waiting_for_user\", user_action, then, phone_number, friendly_name, agent_id, agent_name, has_twilio_account_sid, voice_webhook: {url, method}, page}; tell the user what user_action says. After Connect the page shows the setup instructions: the user sets the number's voice webhook in the Twilio Console to voice_webhook.url with method POST. list_phone_numbers shows the number once it is registered. A value that is not valid, a number that is already registered or an agent that does not exist returns {ok: false, error} saying what to do instead, and nothing is opened.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "phone_number": {
+            "type": "string",
+            "description": "The Twilio number in E.164 format: a + followed by the country code and number, for example +61400000000."
+          },
+          "friendly_name": {
+            "type": ["string", "null"],
+            "description": "A label for the number shown in the dashboard, for example Front desk."
+          },
+          "agent_id": {
+            "type": ["string", "null"],
+            "description": "The agent that should answer calls to the number. Any agent can: the call runs on its voice model. Null registers the number without an agent; set_phone_number_agent attaches one later."
+          },
+          "twilio_account_sid": {
+            "type": ["string", "null"],
+            "description": "The Twilio Account SID (AC followed by 32 hexadecimal characters), to accept calls from that account only. An identifier, not the auth token. Null accepts calls from any account."
+          }
+        },
+        "required": ["phone_number"],
+        "additionalProperties": false
+      },
+      "is_client_side_tool": true
+    },
+    "set_phone_number_agent": {
+      "name": "set_phone_number_agent",
+      "description": "Choose which agent answers a registered phone number, or detach the number from its agent, in the user's current organization. Takes effect immediately: the next call to the number is answered by the new agent, and a detached number plays a short message and ends the call. Returns {ok: true, phone_number: {phone_number_id, phone_number, friendly_name, provider, ownership, agent_id, agent_name, created_at, updated_at}} with the number as it is now. Any agent can answer: the call runs on the voice model of its saved version, or on the platform's default voice model when it names none. When the number or agent does not exist, the result is {ok: false, error} with the reason and the number is unchanged.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "phone_number_id": {
+            "type": "string",
+            "description": "The phone_number_id of the number, as returned by list_phone_numbers."
+          },
+          "agent_id": {
+            "type": ["string", "null"],
+            "description": "The agent_id of the agent that should answer the number, or null to detach the number from its agent."
+          }
+        },
+        "required": ["phone_number_id", "agent_id"],
+        "additionalProperties": false
+      },
       "is_client_side_tool": true
     }
   },
@@ -200,7 +495,19 @@
         "list_parameter_definitions",
         "list_api_keys",
         "list_data_windows",
-        "list_json_documents"
+        "list_json_documents",
+        "create_filesystem",
+        "read_filesystem_path",
+        "create_filesystem_folder",
+        "write_filesystem_file",
+        "edit_filesystem_file",
+        "move_filesystem_path",
+        "create_mcp_connection",
+        "list_mcp_server_tools",
+        "set_mcp_connection_tools",
+        "connect_integration",
+        "register_phone_number",
+        "set_phone_number_agent"
       ]
     }
   }

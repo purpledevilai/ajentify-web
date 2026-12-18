@@ -39,6 +39,8 @@ import {
 import { FILESYSTEM_EXPLORER_PREFETCH_HREF } from "@/lib/constants/builder-routes";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/date";
 import { getErrorMessage } from "@/lib/api/errors";
+import { toFilesystemSummary } from "@/lib/aj/summaries";
+import { fail, stringArg, waitingForUser } from "@/lib/aj/tool-result";
 import type { ApiFilesystem } from "@/types/api";
 
 export default function FilesystemsPage() {
@@ -95,6 +97,45 @@ export default function FilesystemsPage() {
       }),
     []
   );
+  const DeleteFilesystemArgs = useMemo(
+    () =>
+      z.object({
+        filesystem_id: z
+          .string()
+          .describe("The filesystem_id of the filesystem to delete, from `filesystems`."),
+      }),
+    []
+  );
+
+  // The dialog that is open, for Aj: what it is about and whose move it is.
+  // The bulk-delete confirmation lives inside the table and is not seen here.
+  const openDialog = useMemo(() => {
+    if (pendingDelete) {
+      return {
+        kind: "confirm_delete_filesystem",
+        filesystem_id: pendingDelete.filesystem_id,
+        name: pendingDelete.name,
+        waiting_for: deleting
+          ? "The filesystem is being deleted; the dialog closes when it is done."
+          : "The user clicks Delete to remove this filesystem and everything in it, or Cancel to keep it.",
+      };
+    }
+    if (importOpen) {
+      return {
+        kind: "import_folder",
+        waiting_for:
+          "The user chooses a folder on their computer, checks the name and description and clicks Import; or closes the dialog.",
+      };
+    }
+    if (createOpen) {
+      return {
+        kind: "new_filesystem",
+        waiting_for:
+          "The user types a name and a description and clicks Create; or closes the dialog.",
+      };
+    }
+    return null;
+  }, [pendingDelete, deleting, importOpen, createOpen]);
 
   useGetPageData(
     () => ({
@@ -103,15 +144,10 @@ export default function FilesystemsPage() {
         filesystem_count: data.length,
         search: query,
         sort,
-        filesystems: data.slice(0, 50).map((f) => ({
-          filesystem_id: f.filesystem_id,
-          name: f.name,
-          description: f.description,
-          agent_path: `/${f.filesystem_id}`,
-          updated_at: f.updated_at,
-        })),
+        filesystems: data.slice(0, 50).map(toFilesystemSummary),
+        open_dialog: openDialog,
         note:
-          "Filesystem memories are trees of folders and text files agents navigate with the Filesystem tools. Creating and deleting are user actions.",
+          "A filesystem is the platform's memory: a tree of described folders and text files that agents navigate with the Filesystem tools. `filesystems` lists at most 50, with the fields list_filesystems returns; `root_path` is the path your filesystem tools start from. You create a filesystem yourself with the create_filesystem tool and fill it with create_filesystem_folder and write_filesystem_file: they take effect immediately, from any page, and this list updates by itself. The 'New filesystem' button and its form are for the user; no action opens them. Importing a folder from the user's computer is theirs to do: open_import_dialog opens the dialog and they choose the folder. delete_filesystem only opens the confirmation dialog; nothing is deleted until the user clicks Delete there. `open_dialog` is the dialog open on the page now, or null.",
       },
       actions: {
         set_search: {
@@ -122,18 +158,19 @@ export default function FilesystemsPage() {
           description: "Sort the table by one of the allowed columns.",
           argsSchema: z.toJSONSchema(SetSortArgs),
         },
-        open_new_dialog: {
-          description: "Open the 'New filesystem' dialog for the user to fill in.",
-          argsSchema: { type: "object", properties: {}, additionalProperties: false },
-        },
         open_import_dialog: {
           description:
-            "Open the 'Import folder' dialog so the user can pick a local folder to import as a new filesystem.",
+            "Open the 'Import folder' dialog so the user can choose a folder on their computer to import as a new filesystem. Only opens the dialog: choosing the folder and starting the import are the user's, and nothing is created until they do. To create a filesystem from what you know, use the create_filesystem tool instead.",
           argsSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+        delete_filesystem: {
+          description:
+            "Ask the user to delete a filesystem with every folder and file in it: opens the confirmation dialog on the page naming it. Nothing is deleted until the user clicks Delete there, and you cannot confirm for them; read the page state again to see whether it is gone.",
+          argsSchema: z.toJSONSchema(DeleteFilesystemArgs),
         },
       },
     }),
-    [data, query, sort, SetSearchArgs, SetSortArgs]
+    [data, query, sort, openDialog, SetSearchArgs, SetSortArgs, DeleteFilesystemArgs]
   );
 
   useDoPageAction(
@@ -148,17 +185,64 @@ export default function FilesystemsPage() {
         setSort({ columnId: parsed.columnId, direction: parsed.direction });
         return { ok: true, sort: parsed };
       }
-      if (key === "open_new_dialog") {
-        setCreateOpen(true);
-        return { ok: true };
-      }
       if (key === "open_import_dialog") {
+        if (pendingDelete || createOpen) {
+          return fail(
+            `the '${openDialog?.kind}' dialog is open on the page; the user closes it first.`,
+            "dialog_open"
+          );
+        }
         setImportOpen(true);
-        return { ok: true };
+        return waitingForUser(
+          "Choose a folder on your computer in the 'Import folder' dialog, check the name and description, and click Import.",
+          "Read the page state again. While `open_dialog` is 'import_folder' the user has not finished. After the import the page moves to the new filesystem, and list_filesystems shows it."
+        );
+      }
+      if (key === "delete_filesystem") {
+        const id = stringArg((args as { filesystem_id?: unknown } | null)?.filesystem_id);
+        if (!id) {
+          return fail(
+            "delete_filesystem is missing a `filesystem_id` argument; the ids are in this page's `filesystems`.",
+            "invalid_arguments"
+          );
+        }
+        const target = data.find((f) => f.filesystem_id === id);
+        if (!target) {
+          return fail(
+            `no filesystem with id '${id}' is in this organization; list_filesystems returns the ids that exist.`,
+            "not_found"
+          );
+        }
+        if (
+          deleting ||
+          importOpen ||
+          createOpen ||
+          (pendingDelete && pendingDelete.filesystem_id !== target.filesystem_id)
+        ) {
+          return fail(
+            `the '${openDialog?.kind}' dialog is open on the page; the user finishes or closes it first.`,
+            "dialog_open"
+          );
+        }
+        setPendingDelete(target);
+        return waitingForUser(
+          `Click Delete in the dialog that is now open to remove "${target.name}" and every folder and file in it, or Cancel to keep it. This cannot be undone.`,
+          "Read the page state again: `open_dialog` is null once the dialog is closed, and the filesystem is no longer in `filesystems` if the user deleted it.",
+          { filesystem_id: target.filesystem_id, name: target.name }
+        );
       }
       return { ok: false, error: `unknown action: ${key}` };
     },
-    [SetSearchArgs, SetSortArgs]
+    [
+      SetSearchArgs,
+      SetSortArgs,
+      data,
+      pendingDelete,
+      deleting,
+      importOpen,
+      createOpen,
+      openDialog,
+    ]
   );
 
   const columns = useMemo<ColumnDef<ApiFilesystem>[]>(

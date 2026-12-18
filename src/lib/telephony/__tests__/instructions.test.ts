@@ -53,7 +53,9 @@ describe("twilioSetupSteps", () => {
     expect(steps[1].note).toMatch(/replace it here too or calls will be rejected/);
 
     expect(steps[2].fields).toEqual([]);
-    expect(steps[2].description).toMatch(/Attach a realtime agent/);
+    // Any agent can answer a number, so the step does not ask for a kind of agent.
+    expect(steps[2].description).toMatch(/^Attach an agent to the number, then call it\./);
+    expect(steps[2].description).not.toMatch(/realtime/i);
   });
 
   it("never puts credentials into any field", () => {

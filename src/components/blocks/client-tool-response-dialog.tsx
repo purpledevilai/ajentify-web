@@ -43,10 +43,10 @@ export interface ManualToolResponder {
 
 /**
  * Owns a FIFO queue of client-side tool calls awaiting a manual response.
- * Both the chat and voice surfaces route their client-side tool calls here so
- * the user can type a response by hand. Because both SDKs dispatch calls
- * sequentially, a single visible call at a time is sufficient, but the queue
- * safely handles batches too.
+ * The session dialogs route their client-side tool calls here, in a text chat
+ * and during a voice call alike, so the user can type a response by hand.
+ * Because the chat SDK dispatches calls sequentially, a single visible call at
+ * a time is sufficient, but the queue safely handles batches too.
  */
 export function useManualToolResponder(): ManualToolResponder {
   const [queue, setQueue] = useState<QueueItem[]>([]);

@@ -15,6 +15,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+/** What a session with an agent is: a text chat or a voice call. Every agent can do both. */
+export type SessionKind = "chat" | "voice";
+
 export interface StartSessionConfig {
   promptArgs: Record<string, string>;
   userDefined: Record<string, unknown>;
@@ -23,8 +26,8 @@ export interface StartSessionConfig {
 export interface StartSessionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Whether the target agent uses a realtime model (affects labels/copy). */
-  isRealtime: boolean;
+  /** Which session the user asked for (the button they clicked). Sets the labels. */
+  kind: SessionKind;
   /** From the saved agent: whether it expects prompt args + their names. */
   usesPromptArgs: boolean;
   promptArgNames: string[];
@@ -57,7 +60,7 @@ function parseUserDefined(
 export function StartSessionDialog({
   open,
   onOpenChange,
-  isRealtime,
+  kind,
   usesPromptArgs,
   promptArgNames,
   onStart,
@@ -81,7 +84,7 @@ export function StartSessionDialog({
     [userDefinedRaw]
   );
 
-  const title = isRealtime ? "Start voice call" : "Start chat";
+  const title = kind === "voice" ? "Start voice call" : "Start chat";
 
   function handleStart() {
     if (!userDefinedResult.ok) return;

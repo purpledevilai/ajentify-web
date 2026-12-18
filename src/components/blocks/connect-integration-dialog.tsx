@@ -17,6 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { IntegrationLogo } from "@/components/blocks/integration-logo";
 import { integrationsApi } from "@/lib/api/integrations";
 import { getErrorMessage } from "@/lib/api/errors";
+import { rememberAjConversation } from "@/lib/aj/resume";
 import { useOrgStore } from "@/lib/stores/org-store";
 import { useIntegrationTypesStore } from "@/lib/stores/integrations-store";
 import {
@@ -33,6 +34,24 @@ import type {
   IntegrationAccess,
 } from "@/types/api";
 
+/** What the form starts from when something other than the user chose it (Aj). */
+export interface ConnectIntegrationInitialValues {
+  /** Integration type key to select, e.g. "gmail". */
+  type?: string | null;
+  /** The access to tick. Absent, null or empty: everything, as in a dialog a person opens. */
+  access?: IntegrationAccess[] | null;
+}
+
+/** What the form holds now, for the page to tell Aj. Nothing in it is secret. */
+export interface ConnectIntegrationDialogState {
+  /** The selected integration type key; null until a product is picked. */
+  type: string | null;
+  /** The ticked access, limited to what the product offers. */
+  access: IntegrationAccess[];
+  /** The browser is being handed to the provider. */
+  submitting: boolean;
+}
+
 export interface ConnectIntegrationDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -41,6 +60,15 @@ export interface ConnectIntegrationDialogProps {
    * its current access is preselected.
    */
   reconnect?: ApiIntegration | null;
+  /** Product and access the form starts with. Ignored when `reconnect` is set. */
+  initialValues?: ConnectIntegrationInitialValues | null;
+  /**
+   * Change it to start the form again from `initialValues` while the dialog
+   * is already open.
+   */
+  formKey?: string | number;
+  /** Called with the form's values when it mounts and whenever they change. */
+  onStateChange?: (state: ConnectIntegrationDialogState) => void;
 }
 
 /**
@@ -51,6 +79,9 @@ export function ConnectIntegrationDialog({
   open,
   onOpenChange,
   reconnect = null,
+  initialValues = null,
+  formKey,
+  onStateChange,
 }: ConnectIntegrationDialogProps) {
   // Lives out here so the dialog can't be dismissed while the browser is
   // being handed to the provider.
@@ -76,9 +107,12 @@ export function ConnectIntegrationDialog({
       <DialogContent className="sm:max-w-xl">
         {/* The form mounts with the popup, so every open starts fresh. */}
         <ConnectForm
+          key={formKey}
           reconnect={reconnect}
+          initialValues={initialValues}
           submitting={submitting}
           setSubmitting={setSubmitting}
+          onStateChange={onStateChange}
         />
       </DialogContent>
     </Dialog>
@@ -87,12 +121,16 @@ export function ConnectIntegrationDialog({
 
 function ConnectForm({
   reconnect,
+  initialValues,
   submitting,
   setSubmitting,
+  onStateChange,
 }: {
   reconnect: ApiIntegration | null;
+  initialValues: ConnectIntegrationInitialValues | null;
   submitting: boolean;
   setSubmitting: (next: boolean) => void;
+  onStateChange?: (state: ConnectIntegrationDialogState) => void;
 }) {
   const orgId = useOrgStore((s) => s.activeOrgId);
   const types = useIntegrationTypesStore((s) => s.data);
@@ -101,10 +139,17 @@ function ConnectForm({
   const ensureTypes = useIntegrationTypesStore((s) => s.ensureLoaded);
   const refreshTypes = useIntegrationTypesStore((s) => s.refresh);
 
-  const [pickedType, setPickedType] = useState<string | null>(null);
+  // Initial values are read once: the form mounts with the popup.
+  const [pickedType, setPickedType] = useState<string | null>(initialValues?.type ?? null);
   // The user's ticks. What is sent is this limited to what the product offers.
   const [ticked, setTicked] = useState<IntegrationAccess[]>(() =>
-    reconnect?.access.length ? reconnect.access : ACCESS_ORDER
+    reconnect
+      ? reconnect.access.length
+        ? reconnect.access
+        : ACCESS_ORDER
+      : initialValues?.access?.length
+        ? initialValues.access
+        : ACCESS_ORDER
   );
   const [error, setError] = useState<string | null>(null);
 
@@ -119,6 +164,16 @@ function ConnectForm({
   );
   const access = selected ? orderedAccess(ticked, selected.access_options) : [];
   const canSubmit = !!selected && access.length > 0 && !submitting;
+
+  // Until the types have loaded there is nothing to limit the ticks by.
+  const shownAccess = (selected ? access : orderedAccess(ticked)).join(",");
+  useEffect(() => {
+    onStateChange?.({
+      type: selectedType,
+      access: shownAccess ? (shownAccess.split(",") as IntegrationAccess[]) : [],
+      submitting,
+    });
+  }, [onStateChange, selectedType, shownAccess, submitting]);
 
   function toggle(option: IntegrationAccess, on: boolean) {
     setTicked((prev) =>
@@ -136,7 +191,9 @@ function ConnectForm({
         access,
         org_id: orgId ?? undefined,
       });
-      // Leaves the app; `submitting` stays on until the page unloads.
+      // Leaves the app; `submitting` stays on until the page unloads. The
+      // conversation with Aj is put back when the provider returns.
+      rememberAjConversation();
       window.location.assign(auth_url);
     } catch (err) {
       setError(getErrorMessage(err, "Could not start the connection"));

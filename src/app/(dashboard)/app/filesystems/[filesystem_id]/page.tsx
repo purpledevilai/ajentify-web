@@ -43,9 +43,11 @@ import {
   type ImportResult,
 } from "@/lib/filesystems/archive";
 import {
+  useFilesystemRevision,
   useFilesystemsStore,
   filesystemsActions,
 } from "@/lib/stores/filesystems-store";
+import { excerptText } from "@/lib/filesystems/excerpt";
 import {
   ROOT_PATH,
   externalPath,
@@ -53,6 +55,7 @@ import {
   joinPath,
   parentPath,
   rebasePath,
+  toInternalPath,
   validateInternalPath,
 } from "@/lib/filesystems/paths";
 import {
@@ -62,7 +65,16 @@ import {
   type FilesystemTree,
   type TreeNode,
 } from "@/lib/filesystems/tree";
+import { fail, stringArg, waitingForUser } from "@/lib/aj/tool-result";
 import type { GetFilesystemTreeResponse } from "@/types/api";
+
+/** How much of the page Aj is given on each read of its state. */
+const AJ_STATE_LIMITS = {
+  /** Rows of `nodes`; `node_count` says how many there are. */
+  nodes: 100,
+  /** Characters of the selected file's text. */
+  fileChars: 4_000,
+} as const;
 
 export default function FilesystemExplorerPage() {
   const params = useParams<{ filesystem_id: string }>();
@@ -150,6 +162,16 @@ function FilesystemExplorer() {
     void runTreeFetch(++treeSeq.current);
   }, [filesystemId, runTreeFetch]);
 
+  // One of Aj's filesystem tools changed this filesystem while the page is
+  // open: reload the tree, without the spinner of a refresh the user asked for.
+  const toolRevision = useFilesystemRevision(filesystemId);
+  const seenToolRevision = useRef(toolRevision);
+  useEffect(() => {
+    if (toolRevision === seenToolRevision.current) return;
+    seenToolRevision.current = toolRevision;
+    void runTreeFetch(++treeSeq.current);
+  }, [toolRevision, runTreeFetch]);
+
   const tree: FilesystemTree | null = useMemo(
     () =>
       treeData
@@ -205,6 +227,12 @@ function FilesystemExplorer() {
   const onDirtyChange = useCallback((d: boolean) => {
     fileDirtyRef.current = d;
     setFileDirty(d);
+  }, []);
+  // The open file's text as the editor shows it, for Aj's page state. A ref:
+  // it changes on every keystroke and nothing on the page renders from it.
+  const fileContentRef = useRef<string | null>(null);
+  const onFileContentChange = useCallback((content: string | null) => {
+    fileContentRef.current = content;
   }, []);
 
   const [mobileView, setMobileView] = useState<"tree" | "content">("tree");
@@ -436,64 +464,214 @@ function FilesystemExplorer() {
   );
 
   // --- Aj page hooks ---------------------------------------------------------------
-  const NavigateArgs = useMemo(() => z.object({ path: z.string() }), []);
+  // Aj's filesystem tools name a node by its agent-facing path, the page by
+  // the path inside the filesystem. The state gives both and the actions
+  // take either.
+  const PathArgs = useMemo(
+    () =>
+      z.object({
+        path: z
+          .string()
+          .describe(
+            "A node's `path` ('/projects/notes.md', root '/') or its `agent_path` ('/<filesystem_id>/projects/notes.md')."
+          ),
+      }),
+    []
+  );
   const SearchArgs = useMemo(() => z.object({ query: z.string() }), []);
 
+  // The dialog that is open, for Aj: what it is about and whose move it is.
+  const openDialog = useMemo(() => {
+    const agentPath = (path: string) => externalPath(filesystemId, path);
+    if (pendingDelete) {
+      const counts = countDescendants(pendingDelete);
+      const nonEmpty = pendingDelete.type === "folder" && counts.folders + counts.files > 0;
+      return {
+        kind: "confirm_delete",
+        path: pendingDelete.path,
+        agent_path: agentPath(pendingDelete.path),
+        type: pendingDelete.type,
+        ...(pendingDelete.type === "folder" ? { contains: counts } : {}),
+        waiting_for: deleting
+          ? "It is being deleted; the dialog closes when it is done."
+          : `The user clicks ${nonEmpty ? "'Delete everything'" : "Delete"} to remove it, or Cancel to keep it.`,
+      };
+    }
+    if (pathDialog?.kind === "move") {
+      return {
+        kind: "move",
+        source_path: pathDialog.node.path,
+        source_agent_path: agentPath(pathDialog.node.path),
+        type: pathDialog.node.type,
+        waiting_for: "The user types the destination path and clicks Move; or closes the dialog.",
+      };
+    }
+    if (pathDialog) {
+      const folder = pathDialog.kind === "new-folder";
+      return {
+        kind: folder ? "new_folder" : "new_file",
+        parent_path: pathDialog.parent.path,
+        parent_agent_path: agentPath(pathDialog.parent.path),
+        waiting_for: folder
+          ? "The user types the folder's path and description and clicks 'Create folder'; or closes the dialog."
+          : "The user types the file's path and clicks 'Create file'; or closes the dialog.",
+      };
+    }
+    if (importTarget !== null) {
+      return {
+        kind: "import_folder",
+        target_path: importTarget,
+        target_agent_path: agentPath(importTarget),
+        waiting_for:
+          "The user chooses a folder on their computer and clicks Import; or closes the dialog.",
+      };
+    }
+    return null;
+  }, [filesystemId, pendingDelete, deleting, pathDialog, importTarget]);
+
   useGetPageData(
-    () => ({
-      data: {
-        page: "filesystem_explorer",
-        filesystem_id: filesystemId,
-        name: treeData?.name,
-        description: treeData?.description,
-        agent_root_path: `/${filesystemId}`,
-        selected_path: selectedPath,
-        selected_agent_path: externalPath(filesystemId, selectedPath),
-        selected_type: selectedNode?.type,
-        file_has_unsaved_changes: fileDirty,
-        search: query,
-        node_count: treeData?.nodes.length ?? 0,
-        nodes: (treeData?.nodes ?? []).slice(0, 200).map((n) => ({
-          path: n.path,
-          type: n.type,
-          description: n.description ?? undefined,
-          size_bytes: n.size_bytes,
-        })),
-        note:
-          "Paths here are internal (root '/'); the agent-facing path is '/<filesystem_id>' + internal path. Editing, creating, moving and deleting are user actions.",
-      },
-      actions: {
-        navigate_to_path: {
-          description: "Select a folder or file by its internal path (e.g. '/projects/notes.md').",
-          argsSchema: z.toJSONSchema(NavigateArgs),
+    () => {
+      const content = selectedNode?.type === "file" ? fileContentRef.current : null;
+      return {
+        data: {
+          page: "filesystem_explorer",
+          filesystem_id: filesystemId,
+          name: treeData?.name,
+          description: treeData?.description,
+          agent_root_path: `/${filesystemId}`,
+          selected_path: selectedPath,
+          selected_agent_path: externalPath(filesystemId, selectedPath),
+          selected_type: selectedNode?.type,
+          selected_file_content:
+            content === null ? null : excerptText(content, AJ_STATE_LIMITS.fileChars).text,
+          file_has_unsaved_changes: fileDirty,
+          search: query,
+          node_count: treeData?.nodes.length ?? 0,
+          nodes: (treeData?.nodes ?? []).slice(0, AJ_STATE_LIMITS.nodes).map((n) => ({
+            path: n.path,
+            agent_path: externalPath(filesystemId, n.path),
+            type: n.type,
+            description: n.description ?? undefined,
+            size_bytes: n.size_bytes,
+          })),
+          open_dialog: openDialog,
+          note: `A node has two paths. \`path\` is its path inside this filesystem (root '/'), as the page shows it. \`agent_path\` is the same node as agents and your filesystem tools name it: \`agent_root_path\` followed by \`path\`. This page's actions take either; the tools take only the agent path. \`nodes\` is the first ${AJ_STATE_LIMITS.nodes} of \`node_count\`, in path order; read_filesystem_path lists any folder in full. You change this filesystem yourself with the organization-wide tools create_filesystem_folder, write_filesystem_file, edit_filesystem_file and move_filesystem_path: they take effect immediately and this page reloads by itself. \`selected_file_content\` is the selected file's text as the page shows it, cut after ${AJ_STATE_LIMITS.fileChars} characters (read_filesystem_path returns all of it); it is null for a folder and while the file loads. When \`file_has_unsaved_changes\` is true the user is editing that file: \`selected_file_content\` then includes edits that are not saved, which the tools cannot see, and a tool that wrote or moved the same file would make the user's Save fail. Ask the user to save or discard first. delete_path only opens the confirmation dialog; nothing is deleted until the user confirms there. \`open_dialog\` is the dialog open on the page now, or null.`,
         },
-        set_search: {
-          description: "Search file/folder names and file contents; results replace the tree.",
-          argsSchema: z.toJSONSchema(SearchArgs),
+        actions: {
+          navigate_to_path: {
+            description:
+              "Select a folder or a file in the explorer, so the user sees it. Changes nothing in the filesystem. Refused while the open file has unsaved changes, which leaving it would discard.",
+            argsSchema: z.toJSONSchema(PathArgs),
+          },
+          set_search: {
+            description: "Search file/folder names and file contents; results replace the tree.",
+            argsSchema: z.toJSONSchema(SearchArgs),
+          },
+          delete_path: {
+            description:
+              "Ask the user to delete a file, or a folder with everything in it: opens the confirmation dialog on the page naming it. Nothing is deleted until the user confirms there, and you cannot confirm for them; read the page state again to see whether it is gone. The root folder cannot be deleted here.",
+            argsSchema: z.toJSONSchema(PathArgs),
+          },
         },
-      },
-    }),
-    [filesystemId, treeData, selectedPath, selectedNode?.type, fileDirty, query, NavigateArgs, SearchArgs]
+      };
+    },
+    [filesystemId, treeData, selectedPath, selectedNode?.type, fileDirty, query, openDialog, PathArgs, SearchArgs]
   );
 
   useDoPageAction(
     async (key, args) => {
       if (key === "navigate_to_path") {
-        const parsed = NavigateArgs.parse(args);
-        const v = validateInternalPath(parsed.path, { allowRoot: true });
+        const parsed = PathArgs.parse(args);
+        const v = validateInternalPath(toInternalPath(filesystemId, parsed.path), {
+          allowRoot: true,
+        });
         if (!v.ok) return { ok: false, error: v.error };
         if (tree && !tree.byPath.has(v.path)) return { ok: false, error: "no such path" };
+        // Leaving a file with unsaved edits asks the user in a browser prompt,
+        // which blocks the whole tab, Aj's panel included. Aj does not cause it.
+        if (v.path !== selectedPath && fileDirtyRef.current) {
+          return fail(
+            "the open file has unsaved changes, and selecting another path would discard them. Ask the user to save or discard them first.",
+            "unsaved_changes"
+          );
+        }
         navigateTo(v.path);
-        return { ok: true, path: v.path };
+        return { ok: true, path: v.path, agent_path: externalPath(filesystemId, v.path) };
       }
       if (key === "set_search") {
         const parsed = SearchArgs.parse(args);
         setQuery(parsed.query);
         return { ok: true };
       }
+      if (key === "delete_path") {
+        const given = stringArg((args as { path?: unknown } | null)?.path);
+        if (!given) {
+          return fail(
+            "delete_path is missing a `path` argument: the `path` or `agent_path` of a node in `nodes`.",
+            "invalid_arguments"
+          );
+        }
+        const v = validateInternalPath(toInternalPath(filesystemId, given), { allowRoot: true });
+        if (!v.ok) {
+          return fail(`\`path\` '${given}' is not a valid path: ${v.error}`, "invalid_arguments");
+        }
+        if (v.path === ROOT_PATH) {
+          return fail(
+            "the root folder cannot be deleted. Deleting the whole filesystem is the delete_filesystem action on /app/filesystems.",
+            "invalid_arguments"
+          );
+        }
+        if (!tree) {
+          return fail(
+            "the filesystem has not loaded yet; read the page state again in a moment.",
+            "not_ready"
+          );
+        }
+        const node = tree.byPath.get(v.path);
+        if (!node) {
+          return fail(
+            `nothing exists at '${given}' in this filesystem; \`nodes\` and read_filesystem_path show what does.`,
+            "not_found"
+          );
+        }
+        if (
+          deleting ||
+          pathDialog ||
+          importTarget !== null ||
+          (pendingDelete && pendingDelete.path !== node.path)
+        ) {
+          return fail(
+            `the '${openDialog?.kind}' dialog is open on the page; the user finishes or closes it first.`,
+            "dialog_open"
+          );
+        }
+        setPendingDelete(node);
+        const counts = countDescendants(node);
+        const nonEmpty = node.type === "folder" && counts.folders + counts.files > 0;
+        const agentPath = externalPath(filesystemId, node.path);
+        return waitingForUser(
+          nonEmpty
+            ? `Click 'Delete everything' in the dialog that is now open to remove the folder ${node.path} with the ${counts.folders} ${counts.folders === 1 ? "subfolder" : "subfolders"} and ${counts.files} ${counts.files === 1 ? "file" : "files"} in it, or Cancel to keep it. This cannot be undone.`
+            : `Click Delete in the dialog that is now open to remove the ${node.type} ${node.path}, or Cancel to keep it. This cannot be undone.`,
+          "Read the page state again: `open_dialog` is null once the dialog is closed, and the path is no longer in `nodes` if the user deleted it.",
+          { path: node.path, agent_path: agentPath, type: node.type }
+        );
+      }
       return { ok: false, error: `unknown action: ${key}` };
     },
-    [NavigateArgs, SearchArgs, navigateTo, tree]
+    [
+      PathArgs,
+      SearchArgs,
+      filesystemId,
+      navigateTo,
+      selectedPath,
+      tree,
+      deleting,
+      pendingDelete,
+      pathDialog,
+      importTarget,
+      openDialog,
+    ]
   );
 
   // --- Render ---------------------------------------------------------------------
@@ -572,6 +750,8 @@ function FilesystemExplorer() {
           onDirtyChange={onDirtyChange}
           onSaved={onFileSaved}
           startInEditMode={editOnOpen === selectedNode.path}
+          externalRevision={toolRevision}
+          onContentChange={onFileContentChange}
         />
       )}
     </>

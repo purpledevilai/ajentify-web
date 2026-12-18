@@ -1,5 +1,6 @@
 import { randomString, sha256Base64Url } from "@/lib/auth/pkce";
 import { mcpConnectionsApi } from "@/lib/api/mcp-connections";
+import { rememberAjConversation } from "@/lib/aj/resume";
 import type {
   DiscoverMcpResponse,
   ListMcpToolsParams,
@@ -27,6 +28,12 @@ export interface McpPkcePayload {
   clientId: string;
   issuer: string | null;
   redirectUri: string;
+  /**
+   * Set when an existing connection is signing in again (Reconnect /
+   * Re-authenticate): the callback stores the new tokens on that connection
+   * instead of creating another one. Absent for a new connection.
+   */
+  mcpConnectionId?: string | null;
 }
 
 function stashMcpPkce(p: McpPkcePayload) {
@@ -59,11 +66,14 @@ export function listMcpTools(params: ListMcpToolsParams): Promise<ListMcpToolsRe
 /** Kick off the PKCE authorization-code flow for an MCP server. `discovery`
  * must be a `requires_auth` result from `discoverMcp` (client_id already
  * resolved server-side). Stashes the verifier + connection metadata, then
- * navigates to the authorization endpoint. */
+ * navigates to the authorization endpoint. Pass `mcpConnectionId` when an
+ * existing connection signs in again, so the callback renews that connection
+ * rather than creating a second one. */
 export async function startMcpOAuth(params: {
   name: string;
   mcpUrl: string;
   discovery: DiscoverMcpResponse;
+  mcpConnectionId?: string | null;
 }): Promise<void> {
   const { name, mcpUrl, discovery } = params;
   if (!discovery.authorization_endpoint || !discovery.token_endpoint) {
@@ -88,6 +98,7 @@ export async function startMcpOAuth(params: {
     clientId,
     issuer: discovery.issuer ?? null,
     redirectUri,
+    mcpConnectionId: params.mcpConnectionId ?? null,
   });
 
   const url = new URL(discovery.authorization_endpoint);
@@ -111,5 +122,7 @@ export async function startMcpOAuth(params: {
       url.searchParams.set(key, String(value));
     }
   }
+  // The conversation with Aj is put back when the server returns the browser.
+  rememberAjConversation();
   window.location.href = url.toString();
 }

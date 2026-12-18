@@ -154,7 +154,7 @@ export function DeploySection() {
             <span className="text-gradient-brand">Ship it</span>
           </h2>
           <p className="text-muted-foreground mt-4 text-lg leading-relaxed">
-            There's two main ways to put your agent to work. Call the API directly from any
+            There&apos;s two main ways to put your agent to work. Call the API directly from any
             backend, or embed it in your web app with the React SDK.
           </p>
         </div>

@@ -28,6 +28,14 @@ export interface FileViewProps {
   onSaved: (file: { path: string; size_bytes: number; updated_at: number }) => void;
   /** Open the editor immediately (e.g. right after creating the file). */
   startInEditMode?: boolean;
+  /**
+   * Moves when the file may have been changed outside this view (one of Aj's
+   * filesystem tools wrote to the filesystem). The file is then reloaded,
+   * unless it has unsaved edits.
+   */
+  externalRevision?: number;
+  /** The text on screen, unsaved edits included; null until the file has loaded. */
+  onContentChange?: (content: string | null) => void;
 }
 
 type Mode = "preview" | "edit";
@@ -39,6 +47,8 @@ export function FileView({
   onDirtyChange,
   onSaved,
   startInEditMode = false,
+  externalRevision = 0,
+  onContentChange,
 }: FileViewProps) {
   const isMarkdown = isMarkdownPath(node.path);
   const [file, setFile] = useState<ApiFilesystemFileNode | null>(null);
@@ -50,10 +60,18 @@ export function FileView({
   const loadSeq = useRef(0);
 
   const dirty = file !== null && draft !== file.content;
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
+    dirtyRef.current = dirty;
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!onContentChange) return;
+    onContentChange(file ? draft : null);
+    return () => onContentChange(null);
+  }, [file, draft, onContentChange]);
 
   // `fetchFile` performs no synchronous setState so the mount effect can call
   // it directly; `load` (retry / reload) flips the loading flag first.
@@ -99,6 +117,37 @@ export function FileView({
     void fetchFile();
   }, [fetchFile]);
 
+  // The file may have been changed outside this view: show the stored
+  // version, without the loading state and without an error if it is gone
+  // (the parent then moves to a path that exists). Unsaved edits are never
+  // replaced: the reload waits until they are saved or discarded, and a save
+  // over a file that did change meets the API's 409 below.
+  const seenRevision = useRef(externalRevision);
+  const loaded = file !== null;
+  useEffect(() => {
+    if (externalRevision === seenRevision.current || dirty) return;
+    seenRevision.current = externalRevision;
+    if (!loaded) {
+      // Still loading: start over, so the load cannot return an older version.
+      if (!loadError) void fetchFile();
+      return;
+    }
+    const seq = ++loadSeq.current;
+    filesystemsApi.node(filesystemId, node.path).then(
+      (res) => {
+        if (seq !== loadSeq.current || res.type !== "file") return;
+        if (dirtyRef.current) {
+          // Typing started while this was on its way: try again afterwards.
+          seenRevision.current = -1;
+          return;
+        }
+        setFile(res);
+        setDraft(res.content);
+      },
+      () => {}
+    );
+  }, [externalRevision, dirty, loaded, loadError, fetchFile, filesystemId, node.path]);
+
   async function save() {
     if (!file || !dirty || saving) return;
     setSaving(true);
@@ -114,6 +163,8 @@ export function FileView({
         size_bytes: res.size_bytes,
         updated_at: res.updated_at,
       };
+      // A reload that was on its way read the file before this save: drop it.
+      loadSeq.current += 1;
       setFile(next);
       onSaved({ path: node.path, size_bytes: res.size_bytes, updated_at: res.updated_at });
       toast.success("File saved");

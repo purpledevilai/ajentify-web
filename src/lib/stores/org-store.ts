@@ -26,6 +26,13 @@ export const useOrgStore = create<OrgState>()(
           organizations,
           activeOrgId: stillValid ? active : (organizations[0]?.id ?? null),
         });
+        // The active org was one the user no longer belongs to (typically the
+        // persisted choice of an earlier session). Pages mount and ask for
+        // their lists as soon as the session is ready, which is before this
+        // runs, so requests for that org may be in flight. Drop them, as an
+        // org switch does: without the reset the lists for the replacement
+        // org would join those requests instead of asking again.
+        if (active && !stillValid) resetAllStores();
       },
 
       setActiveOrg(org_id) {

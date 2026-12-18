@@ -249,6 +249,38 @@ describe("Aj prompt content", () => {
     expect(section("Making changes")).toContain("`get_page_actions`");
   });
 
+  it("tells Aj to act itself and to leave the user only the steps that are theirs", () => {
+    const making = section("Making changes");
+    for (const part of [
+      // The tools that work from any page come before navigating to a form.
+      "`create_filesystem`",
+      "use it rather than navigating to a page and its form",
+      // What only the user does.
+      "typing a secret",
+      "approving at another company",
+      "confirming a deletion or a revocation",
+      "spending money",
+      "choosing files on their computer",
+      "never open a form empty when you know what goes in it",
+      // What a hand-over result means, and how to pick the work up again.
+      '`status: "waiting_for_user"` means nothing is finished yet',
+      "check with what `then` names before you carry on",
+      "`open_dialog`",
+      "Never ask the user to paste a password, token or key into this chat",
+    ]) {
+      expect(making, part).toContain(part);
+    }
+    expect(section("How you work")).toContain(
+      "A further set of tools creates and changes things in the organization from any page"
+    );
+  });
+
+  it("tells Aj that the guides are written for a person at the dashboard", () => {
+    expect(section("Playbooks")).toContain(
+      "where you have a tool or a page action for a step, do it yourself instead of sending the user to the button"
+    );
+  });
+
   it("no longer tells Aj to call get_page_data, a tool it does not have", () => {
     // The one mention left is advice for the user's own agents (below).
     for (const heading of ["How you work", "Dashboard routes", "Playbooks", "Making changes", "Your tools"]) {
@@ -274,7 +306,10 @@ describe("Aj prompt content", () => {
     expect(prompt.length).toBeGreaterThan(9_000);
     // 14,000 until the conversation tools (list_contexts, read_context) and
     // their playbook were added; 14,500 until get_page_data became
-    // get_page_state and get_page_actions, with when to call each.
-    expect(prompt.length).toBeLessThan(15_000);
+    // get_page_state and get_page_actions, with when to call each; 15,000
+    // until the twelve tools that change the organization were added, each
+    // with a line in the tool reference, and "Making changes" was rewritten
+    // around them.
+    expect(prompt.length).toBeLessThan(19_000);
   });
 });

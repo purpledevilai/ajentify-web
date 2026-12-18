@@ -1,0 +1,59 @@
+---
+description: ajentify-web layers, allowed imports, the api -> store -> page data path, and where new code goes. Read before adding or moving code under src/.
+globs: src/**
+alwaysApply: false
+---
+
+# ajentify-web architecture (hard rules)
+
+Full text, page shapes and the list of known exceptions: `ARCHITECTURE.md` at the repo root.
+`AGENTS.md` is about the `ajentify.json` manifest CLI, not about this code.
+
+## Allowed imports (inside `src`; `pnpm lint` enforces the ones marked error)
+
+| Layer | May import | Lint |
+|---|---|---|
+| `components/ui` (shadcn, generated) | `components/ui`, `@/lib/utils` | error |
+| `components/primitives` (brand atoms, no app data) | `ui`, `primitives`, `@/lib/utils` | error |
+| `components/blocks` | `ui`, `primitives`, `blocks`, `lib/stores`, `lib/hooks`, `lib/<feature>`, `lib/utils*`, `lib/constants`, `lib/api/errors`, `types` | `app`: error |
+| `components/chat`, `chat-page` | what blocks may, plus `blocks`, `lib/aj` | `app`: error |
+| `app` (routes) | any `components/*`, `lib/stores`, `lib/hooks`, `lib/auth`, `lib/aj`, `lib/<feature>`, `lib/api/errors`, `types`; its own route's files by relative path | `@/app/...`: error |
+| `lib/stores`, `lib/aj`, `lib/auth`, `lib/hooks`, `lib/<feature>` | `lib/*`, `types` | `components`, `app`: error |
+| `lib/api` | `lib/api`, `types` | error |
+
+- Nothing imports from `src/app`. `src/lib` never imports `src/components`.
+- Pages and blocks importing a `lib/api` module other than `lib/api/errors` is a lint
+  **warning**: the owner has not decided it. Never do it for a resource that has a store.
+- Cross-folder imports use `@/`. Test files (`__tests__/`, `*.test.*`) are exempt.
+- If lint refuses an import, move the code to the right layer. No `eslint-disable`, no `../`
+  workaround, no new entry in the exception list in `eslint.config.mjs`.
+
+## Data path
+
+`lib/api/<resource>.ts` exports `<resource>Api` (thin calls over `api`, types from
+`@/types/api`) -> `lib/stores/<resource>-store.ts` exports `use<Resource>Store =
+createListStore(...)` and `<resource>Actions` (call the API, then `upsert` / `removeById` the
+answer into the store) -> the page selects one field per selector
+(`useAgentsStore((s) => s.data)`), calls `ensureLoaded()` in an effect keyed on the active org
+id, and mutates only through `<resource>Actions`. Outside React use `use<X>Store.getState()`.
+
+## Where new things go
+
+- **Resource:** types in `src/types/api.ts` (`Api<Entity>`, `Create/Update<Entity>Params`,
+  `Get<Entities>Response`), then the API module, then the store with its actions.
+- **List page:** `app/(dashboard)/app/<resource>/page.tsx` = `PageHeader` + `DataTable` +
+  `EmptyState`; "New" creates through the actions and routes to the builder.
+- **Builder page:** `app/(dashboard)/app/<resource>/[<resource>_id]/page.tsx` with the draft in
+  `lib/stores/<resource>-builder-store.ts` (`form`, `original`, `init`, `setField`, `isDirty`,
+  `save`, `discard`, `reset` registered with `registerStore`), rendered as `BuilderPageHeader`
+  over `BuilderSection`s. Not in `useState`.
+- **Dialog or page section:** a block in `components/blocks/`; the page owns the open state.
+- **Aj:** a page action goes in the page's `useGetPageData` / `useDoPageAction` (one
+  registration of each per page). A tool that works from any page goes in
+  `lib/aj/<feature>-tools.ts`, `createAjToolHandlers`, `ajentify.json` and `prompts/aj.md`.
+- **Hook / helper:** shared hook in `lib/hooks/use-<name>.ts`; pure feature logic in
+  `lib/<feature>/`. Tests go in a `__tests__/` folder beside the code.
+
+Names: kebab-case files, `use<X>Store`, `<x>Api`, `<x>Actions`. Before a pull request run
+`pnpm typecheck && pnpm lint && pnpm test`. Do not copy the files listed under "Known
+exceptions" in `ARCHITECTURE.md`.

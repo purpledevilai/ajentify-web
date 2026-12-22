@@ -8,6 +8,7 @@ import { useDoPageAction, useGetPageData } from "@ajentify/chat";
 import { PageHeader } from "@/components/blocks/page-header";
 import { ConfirmDialog } from "@/components/blocks/confirm-dialog";
 import { useOrgStore } from "@/lib/stores/org-store";
+import { useOrgBillingStore } from "@/lib/stores/org-billing-store";
 import { orgApi } from "@/lib/api/organization";
 import {
   billingApi,
@@ -81,6 +82,10 @@ export default function BillingPage() {
     if (!orgId) return;
     const data = await orgApi.get(orgId);
     setOrg(data);
+    // The top bar's balance shows the same figure as this page, at once
+    // (after a top-up this page re-reads the organization; the bar would
+    // otherwise wait for its own next read).
+    useOrgBillingStore.getState().reflect(data);
   }, [orgId]);
 
   const fetchTransactions = useCallback(async () => {

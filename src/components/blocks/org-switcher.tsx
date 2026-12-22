@@ -28,9 +28,12 @@ export function OrgSwitcher() {
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <Button variant="ghost" size="sm" className="gap-2">
-              <span className="font-medium">{active.name}</span>
-              <ChevronsUpDown className="size-4 opacity-60" />
+            // `min-w-0 shrink` (the button is `shrink-0` by default) + `truncate`:
+            // on a phone a long name is cut short instead of running under
+            // the right-hand side of the top bar.
+            <Button variant="ghost" size="sm" className="min-w-0 shrink gap-2">
+              <span className="truncate font-medium">{active.name}</span>
+              <ChevronsUpDown className="size-4 shrink-0 opacity-60" />
             </Button>
           }
         />

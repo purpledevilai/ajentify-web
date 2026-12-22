@@ -3,7 +3,7 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn, formatCurrency } from "@/lib/utils";
 import type { ApiBilling } from "@/types/api";
-import { allowanceUsage, computeBalance } from "./utils";
+import { allowanceUsage, balanceLabel, computeBalance } from "./utils";
 
 /**
  * Balance zone. Label + emphasis vary by subscription state:
@@ -17,12 +17,7 @@ export function BalanceCard({ billing }: { billing: ApiBilling }) {
   const status = billing.subscription_status;
   const negative = balance < 0;
 
-  const label =
-    status === "none"
-      ? "Free trial credit"
-      : status === "canceled"
-        ? "Remaining credit"
-        : "Available credit";
+  const label = balanceLabel(status);
 
   const allowance =
     status === "active" || status === "past_due" || status === "incomplete"

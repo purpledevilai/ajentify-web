@@ -18,6 +18,7 @@ const router = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
   useParams: () => ({ agent_id: "a_support" }),
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
 // --- Aj page hooks ----------------------------------------------------------
@@ -241,6 +242,12 @@ async function renderPage() {
   await screen.findByRole("textbox", { name: "Agent name" });
 }
 
+/** Opens a section as a person does, by its tab. The name is the start of
+ *  the tab's label: a tab that holds a list shows its count after it. */
+function openTab(label: string) {
+  fireEvent.click(screen.getByRole("tab", { name: new RegExp(`^${label}`) }));
+}
+
 /** Calls the handler the page has registered right now, as Aj's
  *  `do_page_action(action_key, arguments)` would. */
 function doPageAction(key: string, args: Record<string, unknown>) {
@@ -260,6 +267,8 @@ beforeEach(() => {
   );
   page.getData = null;
   page.doAction = null;
+  // The open tab is kept in `?tab=`; start every test on the first one.
+  window.history.replaceState(null, "", "/app/agents/a_support");
   listAgents.mockReset();
   updateAgent.mockReset();
   listTools.mockReset();
@@ -342,6 +351,7 @@ describe("/app/agents/[id] — an attached tool id the dashboard cannot resolve"
     listDefaultTools.mockResolvedValue({ tools: [builtIn("get_time", "Utility")] });
     await renderPage();
     await screen.findByText("unknown (pass_eve…)");
+    openTab("Tools");
 
     // One "Remove tool" button per attached tool, in the order of the list.
     fireEvent.click(screen.getAllByRole("button", { name: "Remove tool" })[1]);
@@ -469,6 +479,8 @@ describe("/app/agents/[id] — the tools Aj can attach", () => {
     // integration actions: they are 3,400 of the difference, the realtime
     // voices and the longer note most of the rest.) With two models per
     // agent (set_voice_model_id, `default_models`, the note): 7,068 and 22,795.
+    // With the sections as tabs (`visible_tab`, show_tab, the note), measured
+    // 2026-12-30: 7,284 and 23,728.
     expect(JSON.stringify(result.data).length).toBeLessThan(8_000);
     expect(sent.length).toBeLessThan(24_000);
   });
@@ -1601,7 +1613,10 @@ describe("/app/agents/[id] — Aj attaches MCP connections", () => {
     expect(draftConnections()).toEqual(["mcp_linear"]);
     await waitFor(() => expect(page.getData!().data.is_dirty).toBe(true));
     expect(page.getData!().data.attached_mcp_connections).toEqual(["mcp_linear"]);
-    // The switch a person uses shows what Aj did.
+    // The switch a person uses shows what Aj did. Aj needed no tab opened
+    // for it; the person opens the tab to look.
+    expect(page.getData!().data.visible_tab).toBe("models");
+    openTab("MCP");
     expect(screen.getByRole("switch", { name: "Attach Linear" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("switch", { name: "Attach Notion" })).toHaveAttribute("aria-checked", "false");
     expect(updateAgent).not.toHaveBeenCalled();
@@ -1616,6 +1631,7 @@ describe("/app/agents/[id] — Aj attaches MCP connections", () => {
 
   it("shows Aj a connection the user attached with the switch", async () => {
     await renderWithConnections();
+    openTab("MCP");
 
     fireEvent.click(screen.getByRole("switch", { name: "Attach Notion" }));
 
@@ -2590,6 +2606,7 @@ describe("/app/agents/[id] — the size of the page state", () => {
     // their descriptions, 14 models, five filesystems and the note. With
     // the actions (get_page_data) it is 29,009. With two models per agent
     // (set_voice_model_id, `default_models`, the note): 14,413 and 30,140.
+    // With the sections as tabs (2026-12-30): 14,629 and 31,073.
     expect(sizeOf(data.available_mcp_connections)).toBeLessThan(2_000);
     expect(sizeOf(data.available_integrations)).toBeLessThan(1_800);
     expect(sizeOf(data.phone_numbers)).toBeLessThan(600);
@@ -2627,7 +2644,8 @@ describe("/app/agents/[id] — the size of the page state", () => {
 
     // Measured 2026-12-16: the added fields are 25,119 characters at their
     // largest (50 MCP connections 14,245, 50 integrations 9,253) and the
-    // whole state 34,954 (35,223 with two models per agent), where the API
+    // whole state 34,954 (35,223 with two models per agent, 35,439 with the
+    // sections as tabs), where the API
     // rows behind them are over 3 MB.
     expect(sizeOf(data.available_mcp_connections)).toBeLessThan(16_000);
     expect(sizeOf(data.available_integrations)).toBeLessThan(10_500);
@@ -3212,5 +3230,269 @@ describe("/app/agents/[id] — Aj's two models: set_model_id and set_voice_model
       voice_model_id: "gpt-realtime-mini",
       realtime_voice: "echo",
     });
+  });
+});
+
+// --- One section at a time ---------------------------------------------------------
+
+describe("/app/agents/[id] — the sections are tabs", () => {
+  const TAB_LABELS = [
+    "Models",
+    "Prompt",
+    "Tools",
+    "Filesystems",
+    "Schedules",
+    "Phone numbers",
+    "MCP",
+    "Settings",
+  ];
+  const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
+  const selectedTab = () =>
+    screen.getAllByRole("tab").find((t) => t.getAttribute("aria-selected") === "true")?.textContent;
+  /** The headings a person can see: those of the one open panel. */
+  const visibleHeadings = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+  const draft = () => useAgentBuilderStore.getState().form!;
+
+  it("shows one section at a time and opens on Models", async () => {
+    await renderPage();
+
+    expect(tabNames()).toEqual(TAB_LABELS);
+    expect(selectedTab()).toBe("Models");
+    expect(visibleHeadings()).toEqual(["Models"]);
+    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(window.location.search).toBe("");
+  });
+
+  it("moves to the section of the tab a person clicks, and keeps it in the URL", async () => {
+    await renderPage();
+
+    openTab("Prompt");
+    expect(selectedTab()).toBe("Prompt");
+    expect(visibleHeadings()).toEqual(["System prompt"]);
+    expect(window.location.search).toBe("?tab=prompt");
+
+    // Settings holds the two sections that have no list of their own.
+    openTab("Settings");
+    expect(visibleHeadings()).toEqual(["Configuration", "Danger zone"]);
+    expect(window.location.search).toBe("?tab=settings");
+
+    // The first tab is the plain URL.
+    openTab("Models");
+    expect(visibleHeadings()).toEqual(["Models"]);
+    expect(window.location.search).toBe("");
+  });
+
+  it("opens on the tab the URL names", async () => {
+    window.history.replaceState(null, "", "/app/agents/a_support?tab=mcp");
+    await renderPage();
+    expect(selectedTab()).toBe("MCP");
+    expect(visibleHeadings()).toEqual(["MCP connections"]);
+    expect(page.getData!().data.visible_tab).toBe("mcp");
+  });
+
+  it("opens on Models for a tab name it does not know", async () => {
+    window.history.replaceState(null, "", "/app/agents/a_support?tab=nonsense");
+    await renderPage();
+    expect(selectedTab()).toBe("Models");
+    expect(page.getData!().data.visible_tab).toBe("models");
+  });
+
+  it("keeps the other parameters of the URL when the tab changes", async () => {
+    window.history.replaceState(null, "", "/app/agents/a_support?from=stage#top");
+    await renderPage();
+
+    openTab("Tools");
+    expect(`${window.location.search}${window.location.hash}`).toBe("?from=stage&tab=tools#top");
+    openTab("Models");
+    expect(`${window.location.search}${window.location.hash}`).toBe("?from=stage#top");
+  });
+
+  it("counts what a tab holds beside its label, and shows no zero", async () => {
+    listAgents.mockResolvedValue({
+      agents: [{ ...SUPPORT, tools: ["get_time", "think"], mcp_connections: ["mcp_linear", "mcp_gone"] }],
+    });
+    // Only one of the two attached connection ids still exists.
+    listMcpConnections.mockResolvedValue({ mcp_connections: [mcpConnection()] });
+    listSchedules.mockResolvedValue({
+      schedules: [
+        {
+          schedule_id: "s_1",
+          org_id: "o1",
+          agent_id: "a_support",
+          name: null,
+          schedule_expression: "rate(1 hour)",
+          timezone: "Australia/Melbourne",
+          enabled: true,
+          prompt_args: null,
+          message: null,
+          created_by: "u1",
+          client_id: "c1",
+          created_at: 1,
+          updated_at: 1,
+          run_count: 0,
+          last_run_at: null,
+          last_status: null,
+          last_error: null,
+          last_context_id: null,
+        } as ApiSchedule,
+      ],
+    });
+    listPhoneNumbers.mockResolvedValue({
+      phone_numbers: [
+        phoneNumber({ phone_number_id: "pn_1", agent_id: "a_support" }),
+        phoneNumber({ phone_number_id: "pn_2", phone_number: "+61400000002", agent_id: "a_other" }),
+      ],
+    });
+    await renderPage();
+
+    await waitFor(() =>
+      expect(tabNames()).toEqual([
+        "Models",
+        "Prompt",
+        "Tools2",
+        "Filesystems",
+        "Schedules1",
+        "Phone numbers1",
+        "MCP1",
+        "Settings",
+      ]),
+    );
+
+    // The count follows the draft, whoever changes it.
+    await doPageAction("remove_tool", { tool_id: "think" });
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Tools/ })).toHaveTextContent("Tools1"));
+  });
+
+  it("tells Aj which tab the user sees and that its actions reach every section", async () => {
+    await renderPage();
+    const { data, actions } = page.getData!();
+
+    expect(data.visible_tab).toBe("models");
+    expect(String(data.note)).toContain("`visible_tab` is the one the user sees");
+    expect(String(data.note)).toContain("cover all of them whichever tab is open");
+
+    const schema = JSON.parse(JSON.stringify(actions.show_tab.argsSchema));
+    expect(schema.required).toEqual(["tab"]);
+    expect(schema.additionalProperties).toBe(false);
+    expect(schema.properties.tab.enum).toEqual([
+      "models",
+      "prompt",
+      "tools",
+      "filesystems",
+      "schedules",
+      "phone-numbers",
+      "mcp",
+      "settings",
+    ]);
+    expect(actions.show_tab.description).toContain("no other action needs it first");
+  });
+
+  it("lets Aj show the user another tab, which changes nothing on the agent", async () => {
+    await renderPage();
+
+    expect(await doPageAction("show_tab", { tab: "schedules" })).toEqual({
+      ok: true,
+      visible_tab: "schedules",
+    });
+
+    await waitFor(() => expect(selectedTab()).toBe("Schedules"));
+    expect(page.getData!().data.visible_tab).toBe("schedules");
+    expect(window.location.search).toBe("?tab=schedules");
+    expect(useAgentBuilderStore.getState().isDirty()).toBe(false);
+    expect(updateAgent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a tab that does not exist and stays where it is", async () => {
+    await renderPage();
+
+    const result = (await doPageAction("show_tab", { tab: "billing" })) as { ok: boolean; error: string };
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("Invalid arguments");
+    expect(selectedTab()).toBe("Models");
+    expect(window.location.search).toBe("");
+  });
+
+  it("lets Aj change every section from the Models tab, and keeps what it changed when the tab opens", async () => {
+    listDefaultTools.mockResolvedValue({ tools: [builtInTool("get_time", "Utility")] });
+    listMcpConnections.mockResolvedValue({ mcp_connections: [mcpConnection()] });
+    await renderPage();
+    await waitFor(() => expect(useDefaultToolsStore.getState().loaded).toBe(true));
+
+    // One call per section that is behind a closed tab.
+    expect(await doPageAction("set_prompt", { value: "Be brief." })).toEqual({ ok: true });
+    expect(await doPageAction("add_tool", { tool_id: "get_time" })).toEqual({ ok: true });
+    expect(
+      await doPageAction("attach_mcp_connection", { mcp_connection_id: "mcp_linear" }),
+    ).toMatchObject({ ok: true, changed: true });
+    expect(await doPageAction("set_is_public", { value: true })).toEqual({ ok: true });
+    expect(await doPageAction("set_voice_id", { value: "voice_123" })).toEqual({ ok: true });
+
+    expect(selectedTab()).toBe("Models");
+    expect(draft()).toMatchObject({
+      prompt: "Be brief.",
+      tools: ["get_time"],
+      mcp_connections: ["mcp_linear"],
+      is_public: true,
+      voice_id: "voice_123",
+    });
+
+    // Each section shows it once its tab is opened.
+    openTab("Prompt");
+    expect(textareaValues()).toContain("Be brief.");
+    openTab("Tools");
+    expect(screen.getAllByRole("button", { name: "Remove tool" })).toHaveLength(1);
+    openTab("MCP");
+    expect(screen.getByRole("switch", { name: "Attach Linear" })).toHaveAttribute("aria-checked", "true");
+    openTab("Settings");
+    expect(screen.getByRole("textbox", { name: "Voice ID" })).toHaveValue("voice_123");
+
+    // And one save stores all of it.
+    updateAgent.mockImplementation(async (_id: string, body: Partial<ApiAgent>) => ({ ...SUPPORT, ...body }));
+    expect(await doPageAction("save", {})).toMatchObject({ ok: true, saved: true });
+    expect(updateAgent).toHaveBeenCalledWith(
+      "a_support",
+      expect.objectContaining({
+        prompt: "Be brief.",
+        tools: ["get_time"],
+        mcp_connections: ["mcp_linear"],
+        is_public: true,
+        voice_id: "voice_123",
+      }),
+    );
+  });
+
+  it("keeps what a person typed in a section while another tab is open", async () => {
+    await renderPage();
+
+    openTab("Prompt");
+    const prompt = [...document.querySelectorAll("textarea")].find((el) => el.value === PROMPT)!;
+    fireEvent.change(prompt, { target: { value: "Typed by hand." } });
+    openTab("Settings");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    openTab("Prompt");
+
+    expect(textareaValues()).toContain("Typed by hand.");
+    expect(draft().prompt).toBe("Typed by hand.");
+  });
+});
+
+describe("/app/agents/[id] — the header", () => {
+  it("has one name field and one description field, with the agent id under them", async () => {
+    listAgents.mockResolvedValue({
+      agents: [{ ...SUPPORT, agent_description: "Answers support questions." }],
+    });
+    await renderPage();
+
+    // One of each, at every width: the layout moves them, it does not repeat them.
+    expect(screen.getAllByRole("textbox", { name: "Agent name" })).toHaveLength(1);
+    const description = screen.getAllByRole("textbox", { name: "Agent description" });
+    expect(description).toHaveLength(1);
+    expect(description[0]).toHaveValue("Answers support questions.");
+    expect(screen.getByText("a_support")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy agent ID" })).toBeInTheDocument();
+
+    fireEvent.change(description[0], { target: { value: "Answers billing questions." } });
+    expect(useAgentBuilderStore.getState().form?.agent_description).toBe("Answers billing questions.");
   });
 });

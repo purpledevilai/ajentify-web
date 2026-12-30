@@ -322,12 +322,12 @@ export default function ToolBuilderPage() {
           const ok = await save();
           if (ok) toast.success("Tool saved");
         }}
+        meta={
+          <Badge variant="secondary">
+            {form.isClientSideTool ? "Client-side" : "Server-side"}
+          </Badge>
+        }
       />
-      <div className="flex flex-wrap items-center gap-2 pl-10 -mt-2">
-        <Badge variant="secondary">
-          {form.isClientSideTool ? "Client-side" : "Server-side"}
-        </Badge>
-      </div>
       {saveError && <p className="text-destructive text-sm">{saveError}</p>}
 
       <BuilderSection

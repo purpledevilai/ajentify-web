@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ChevronDown,
@@ -42,6 +42,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BuilderSection } from "@/components/blocks/builder-section";
 import { BuilderPageHeader } from "@/components/blocks/builder-page-header";
 import { ConfirmDialog } from "@/components/blocks/confirm-dialog";
@@ -106,6 +107,14 @@ import {
   describeExpression,
   isPlausibleExpression,
 } from "@/lib/schedules/expression";
+import {
+  AGENT_BUILDER_TABS,
+  AGENT_BUILDER_TAB_IDS,
+  agentBuilderTabFromSearch,
+  isAgentBuilderTabId,
+  searchWithAgentBuilderTab,
+  type AgentBuilderTabId,
+} from "@/lib/agents/builder-tabs";
 import { getErrorCode, getErrorMessage } from "@/lib/api/errors";
 import {
   getParamNamesFromSchema,
@@ -316,7 +325,18 @@ const VoiceModelIdArgs = z.strictObject({
     ),
 });
 
+// The page shows one section at a time. Aj reads and changes all of them
+// whichever is showing; this only moves the user's view.
+const ShowTabArgs = z.strictObject({
+  tab: z
+    .enum(AGENT_BUILDER_TAB_IDS)
+    .describe(
+      "models: both models and the voice. prompt: the system prompt. settings: public, speaks first, prompt arguments, the ElevenLabs voice ID and deleting the agent. The others are what they are named.",
+    ),
+});
+
 const DRAFT_ARGS_SCHEMAS = {
+  showTab: z.toJSONSchema(ShowTabArgs),
   mcpConnectionId: z.toJSONSchema(McpConnectionIdArgs),
   integrationId: z.toJSONSchema(IntegrationIdArgs),
   realtimeVoice: z.toJSONSchema(RealtimeVoiceArgs),
@@ -675,6 +695,22 @@ export default function AgentBuilderPage() {
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [addToolOpen, setAddToolOpen] = useState(false);
 
+  // One section shows at a time. The open tab is kept in `?tab=` so that a
+  // reload, or a trip to a tool's page and back, returns to it. Read once,
+  // when the page opens: after that the state leads and the URL follows.
+  const searchParams = useSearchParams();
+  const [activeTab, setActiveTab] = useState<AgentBuilderTabId>(() =>
+    agentBuilderTabFromSearch(searchParams.toString()),
+  );
+  const showTab = useCallback((tab: AgentBuilderTabId) => {
+    setActiveTab(tab);
+    const { pathname, search, hash } = window.location;
+    const next = searchWithAgentBuilderTab(search, tab);
+    if (next !== search) {
+      window.history.replaceState(null, "", `${pathname}${next}${hash}`);
+    }
+  }, []);
+
   useEffect(() => {
     // Warm dependent stores. The builder needs agents (for lookup), tools +
     // default tools (to render the attached-tool list with signatures),
@@ -878,6 +914,8 @@ export default function AgentBuilderPage() {
         not_found: notFound,
         loading: hydrating || !form,
         is_dirty: form ? isDirty() : false,
+        // The one section the user sees; the others are behind their tabs.
+        visible_tab: activeTab,
         draft: form,
         attached_tools: form?.tools.map((id) => {
           const t = toolsById.get(id);
@@ -956,12 +994,18 @@ export default function AgentBuilderPage() {
             }
           : null,
         note:
+          "The page shows one section at a time, as tabs: `visible_tab` is the one the user sees. This state and every action cover all of them whichever tab is open; show_tab only moves the user's view. " +
           "The set_* actions, edit_prompt, the tool actions, the filesystem actions, the MCP connection actions and the integration actions only change the draft (is_dirty turns true); call save to store it. Deleting the agent is a user action. Every agent has two models and can both chat and take voice calls: `draft.model_id` is the messaging model (text conversations) and `draft.voice_model_id` the voice model (voice calls, phone numbers included). null in either means the platform default, which `default_models` names when it is known. Use edit_prompt for partial changes to the system prompt. Use add_tool / remove_tool to attach or detach tools by tool_id, or set_tools to replace the full list. `attached_tools` is the tools on this draft, with their descriptions; the tools that could be attached are not listed on this page. Find a tool_id to attach with list_default_tools (built-in tools, by category) or list_tools (the organization's custom tools); an id that is in neither is rejected. attach_filesystem / detach_filesystem bind a filesystem memory (prompt snippet + Filesystem tools). attach_mcp_connection / detach_mcp_connection give the draft the tools selected on one of `available_mcp_connections` (named in `selected_tool_names`). attach_integration wires in one of `available_integrations` (a connected Google or Microsoft account): the integration_id goes into the draft prompt and the product's built-in tools onto the draft. `attached_integrations` are the ids the draft prompt mentions. `phone_numbers` are the numbers that answer calls for this agent. They are not part of the draft: attach or detach one with the organization-wide tool set_phone_number_agent, which takes effect at once; any agent can answer calls. While `phone_numbers_loading` is true that list is not complete yet. Schedules (`schedules`) run this agent on a timer and are separate from the draft: create_schedule and update_schedule take effect immediately, need no save and do not change is_dirty; delete_schedule only opens a confirmation dialog for the user, which `open_dialog` describes while it is open. A scheduled run uses the saved agent, so call save for draft changes it should include. In `schedules`, `description` is a plain-language reading of `schedule_expression` and `last_run_at` is Unix seconds. While `schedules_loading` is true the list is not complete yet; `schedules_error` is set when it failed to load." +
           (mcpConnections.length > AJ_LIST_CAP || integrations.length > AJ_LIST_CAP
             ? ` A list with a \`<list>_total\` beside it shows its first ${AJ_LIST_CAP} rows only, the attached ones among them; list_mcp_connections and list_integrations have every row.`
             : ""),
       },
       actions: {
+        show_tab: {
+          description:
+            "Show the user another tab of this page (`visible_tab`). Changes nothing on the agent, and no other action needs it first. Use it when the user should look at a section, for example the one you just changed.",
+          argsSchema: DRAFT_ARGS_SCHEMAS.showTab,
+        },
         set_name: {
           description: "Set the agent's display name.",
           argsSchema: z.toJSONSchema(z.object({ value: z.string() })),
@@ -1086,7 +1130,7 @@ export default function AgentBuilderPage() {
         },
       },
     }),
-    [agent_id, notFound, hydrating, form, toolsById, models, modelDefaults, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems, schedulesSlice, attachedMcpConnectionIds, mcpConnections, attachedIntegrationIds, integrations, integrationTypes, agentPhoneNumbers, savedAgentName, phoneNumbersLoaded, phoneNumbersError, scheduleToDelete],
+    [agent_id, notFound, hydrating, form, activeTab, toolsById, models, modelDefaults, isDirty, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, attachedFilesystemIds, filesystems, schedulesSlice, attachedMcpConnectionIds, mcpConnections, attachedIntegrationIds, integrations, integrationTypes, agentPhoneNumbers, savedAgentName, phoneNumbersLoaded, phoneNumbersError, scheduleToDelete],
   );
 
   useDoPageAction(
@@ -1100,6 +1144,12 @@ export default function AgentBuilderPage() {
       // added after attach_integration would drop the tools that one attached.
       const liveDraft = () => useAgentBuilderStore.getState().form ?? form;
       switch (key) {
+        case "show_tab": {
+          const parsed = ShowTabArgs.safeParse(args);
+          if (!parsed.success) return invalidArgs(parsed.error);
+          showTab(parsed.data.tab);
+          return { ok: true, visible_tab: parsed.data.tab };
+        }
         case "set_name":
           setField("agent_name", String((args as { value: unknown }).value ?? ""));
           return { ok: true };
@@ -1564,7 +1614,7 @@ export default function AgentBuilderPage() {
           return { ok: false, error: `unknown action: ${key}` };
       }
     },
-    [agent_id, form, setField, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, filesystems, defaultTools],
+    [agent_id, form, setField, showTab, PromptArgNamesArgs, ToolIdsArgs, SingleToolIdArgs, FilesystemIdArgs, filesystems, defaultTools],
   );
 
   if (notFound) {
@@ -1609,6 +1659,19 @@ export default function AgentBuilderPage() {
   const defaultVoiceModelLabel = defaultModelLabel(modelDefaults?.voice_model_id);
   const modelById = (id: string | null) =>
     id ? models.find((m) => m.model === id) : undefined;
+
+  // What each tab holds, shown beside its label so the page still reads at a
+  // glance with the sections folded away. Zero and the tabs without a list
+  // show no number.
+  const tabCounts: Partial<Record<AgentBuilderTabId, number>> = {
+    tools: form.tools.length,
+    filesystems: attachedFilesystemIds.length,
+    schedules: schedulesSlice.data.length,
+    "phone-numbers": agentPhoneNumbers.length,
+    mcp: mcpConnections.filter((c) =>
+      form.mcp_connections.includes(c.mcp_connection_id),
+    ).length,
+  };
 
   function openSessionConfig(kind: SessionKind) {
     setSessionKind(kind);
@@ -1661,387 +1724,623 @@ export default function AgentBuilderPage() {
           // Both are always offered: the messaging model answers a chat and
           // the voice model a call, and each has a platform default.
           <span
-            className="flex items-center gap-1.5 sm:gap-2"
+            className="flex items-center gap-1.5 @md/builder-header:gap-2"
             title={dirty ? "Save changes to start a session" : undefined}
           >
             <Button
               variant="outline"
               size="sm"
-              className="sm:h-9 sm:px-4"
+              className="@md/builder-header:h-9 @md/builder-header:px-4"
               disabled={dirty}
               aria-label="Chat"
               onClick={() => openSessionConfig("chat")}
             >
               <MessageSquare className="size-4" />
-              <span className="hidden sm:inline">Chat</span>
+              <span className="hidden @md/builder-header:inline">Chat</span>
             </Button>
             <Button
               variant="outline"
               size="sm"
-              className="sm:h-9 sm:px-4"
+              className="@md/builder-header:h-9 @md/builder-header:px-4"
               disabled={dirty}
               aria-label="Voice call"
               onClick={() => openSessionConfig("voice")}
             >
               <Mic className="size-4" />
-              <span className="hidden sm:inline">Voice call</span>
+              <span className="hidden @md/builder-header:inline">Voice call</span>
             </Button>
           </span>
+        }
+        meta={
+          <div className="text-muted-foreground flex min-w-0 items-center gap-1 text-xs">
+            <span className="shrink-0 uppercase tracking-wide">Agent ID</span>
+            <span
+              className="text-foreground/80 min-w-0 truncate font-mono"
+              title={agent_id}
+            >
+              {agent_id}
+            </span>
+            <CopyButton value={agent_id} label="Copy agent ID" />
+          </div>
         }
       />
       {saveError && <p className="text-destructive text-sm">{saveError}</p>}
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-10 -mt-2">
-        <div className="text-muted-foreground flex min-w-0 items-center gap-1 text-xs">
-          <span className="uppercase tracking-wide">Agent ID</span>
-          <span
-            className="text-foreground/80 max-w-full truncate font-mono"
-            title={agent_id}
-          >
-            {agent_id}
-          </span>
-          <CopyButton value={agent_id} label="Copy agent ID" />
-        </div>
-      </div>
-
-      <BuilderSection
-        title="Models"
-        description="The model that answers in text and the model that runs voice calls. Every agent can do both."
+      {/* One section at a time. Every panel stays mounted (hidden when it is
+          not the open tab), so a section keeps its state and its data while
+          the user, or Aj, works in another. */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => {
+          if (isAgentBuilderTabId(v)) showTab(v);
+        }}
+        className="gap-4"
       >
-        <div className="space-y-2">
-          <Label htmlFor="messaging-model">Messaging model</Label>
-          <p className="text-muted-foreground text-xs">
-            Answers chats, scheduled runs and messages from other agents.
-          </p>
-          <Select
-            value={agentModels.messagingModelId}
-            onValueChange={(v) =>
-              setField("model_id", typeof v === "string" ? v : null)
-            }
-          >
-            <SelectTrigger
-              id="messaging-model"
-              className="w-full"
-              aria-label="Messaging model"
-            >
-              {/* An agent that names no messaging model runs on the platform's. */}
-              <SelectValue placeholder={defaultModelLabel(modelDefaults?.model_id)} />
-            </SelectTrigger>
-            <SelectContent>
-              {messagingModelOptions(models, agentModels.messagingModelId).map((m) => (
-                <SelectItem key={m.model} value={m.model}>
-                  {m.model}{" "}
-                  <span className="text-muted-foreground text-xs">
-                    ({m.model_provider}
-                    {m.is_decommissioned ? ", decommissioned" : ""})
+        <TabsList
+          variant="line"
+          aria-label="Agent sections"
+          className="w-full flex-wrap justify-start gap-x-1 gap-y-2 group-data-horizontal/tabs:h-auto"
+        >
+          {AGENT_BUILDER_TABS.map((t) => {
+            const count = tabCounts[t.id];
+            return (
+              <TabsTrigger key={t.id} value={t.id} className="h-7 flex-none px-2">
+                {t.label}
+                {count ? (
+                  <span className="text-muted-foreground text-xs tabular-nums">
+                    {count}
                   </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {modelById(agentModels.messagingModelId)?.is_decommissioned && (
-            <div
-              role="alert"
-              className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
-            >
-              <Info className="text-destructive mt-0.5 size-4 shrink-0" />
-              <p className="text-sm">
-                {agentModels.messagingModelId} has been shut down by its provider.
-                Text conversations with this agent fail until you choose another
-                messaging model.
-              </p>
-            </div>
-          )}
-        </div>
+                ) : null}
+              </TabsTrigger>
+            );
+          })}
+        </TabsList>
 
-        <div className="space-y-2">
-          <Label htmlFor="voice-model">Voice model</Label>
-          <p className="text-muted-foreground text-xs">
-            Runs voice calls, in the browser and on a phone number. During a
-            call it answers by itself: the messaging model is not used.
-          </p>
-          <Select
-            value={voiceModelSelection ?? DEFAULT_VOICE_MODEL_OPTION}
-            onValueChange={(v) =>
-              setField(
-                "voice_model_id",
-                typeof v === "string" && v !== DEFAULT_VOICE_MODEL_OPTION ? v : null
-              )
-            }
+        <TabsContent value="models" keepMounted className="text-base">
+          <BuilderSection
+            title="Models"
+            description="The model that answers in text and the model that runs voice calls. Every agent can do both."
           >
-            <SelectTrigger id="voice-model" className="w-full" aria-label="Voice model">
-              <SelectValue>
-                {(value) =>
-                  typeof value !== "string" || value === DEFAULT_VOICE_MODEL_OPTION
-                    ? defaultVoiceModelLabel
-                    : value
+            <div className="space-y-2">
+              <Label htmlFor="messaging-model">Messaging model</Label>
+              <p className="text-muted-foreground text-xs">
+                Answers chats, scheduled runs and messages from other agents.
+              </p>
+              <Select
+                value={agentModels.messagingModelId}
+                onValueChange={(v) =>
+                  setField("model_id", typeof v === "string" ? v : null)
                 }
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={DEFAULT_VOICE_MODEL_OPTION}>
-                {defaultVoiceModelLabel}
-              </SelectItem>
-              {voiceModelOptions(models, voiceModelSelection).map((m) => (
-                <SelectItem key={m.model} value={m.model}>
-                  {m.model}{" "}
-                  <span className="text-muted-foreground text-xs">
-                    ({m.model_provider}
-                    {m.is_decommissioned ? ", decommissioned" : ""})
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {modelById(voiceModelSelection)?.is_decommissioned && (
-            <div
-              role="alert"
-              className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
-            >
-              <Info className="text-destructive mt-0.5 size-4 shrink-0" />
-              <p className="text-sm">
-                {voiceModelSelection} has been shut down by its provider. Voice
-                calls with this agent fail until you choose another voice model.
-              </p>
+              >
+                <SelectTrigger
+                  id="messaging-model"
+                  className="w-full"
+                  aria-label="Messaging model"
+                >
+                  {/* An agent that names no messaging model runs on the platform's. */}
+                  <SelectValue placeholder={defaultModelLabel(modelDefaults?.model_id)} />
+                </SelectTrigger>
+                <SelectContent>
+                  {messagingModelOptions(models, agentModels.messagingModelId).map((m) => (
+                    <SelectItem key={m.model} value={m.model}>
+                      {m.model}{" "}
+                      <span className="text-muted-foreground text-xs">
+                        ({m.model_provider}
+                        {m.is_decommissioned ? ", decommissioned" : ""})
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {modelById(agentModels.messagingModelId)?.is_decommissioned && (
+                <div
+                  role="alert"
+                  className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+                >
+                  <Info className="text-destructive mt-0.5 size-4 shrink-0" />
+                  <p className="text-sm">
+                    {agentModels.messagingModelId} has been shut down by its provider.
+                    Text conversations with this agent fail until you choose another
+                    messaging model.
+                  </p>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <div className="space-y-2">
-          <Label>Voice</Label>
-          <p className="text-muted-foreground text-xs">
-            The voice your agent speaks with on calls. Click to select and hear a preview.
-          </p>
-          <RealtimeVoiceSelector
-            value={form.realtime_voice}
-            onChange={(v) => setField("realtime_voice", v)}
-          />
-        </div>
-      </BuilderSection>
+            <div className="space-y-2">
+              <Label htmlFor="voice-model">Voice model</Label>
+              <p className="text-muted-foreground text-xs">
+                Runs voice calls, in the browser and on a phone number. During a
+                call it answers by itself: the messaging model is not used.
+              </p>
+              <Select
+                value={voiceModelSelection ?? DEFAULT_VOICE_MODEL_OPTION}
+                onValueChange={(v) =>
+                  setField(
+                    "voice_model_id",
+                    typeof v === "string" && v !== DEFAULT_VOICE_MODEL_OPTION ? v : null
+                  )
+                }
+              >
+                <SelectTrigger id="voice-model" className="w-full" aria-label="Voice model">
+                  <SelectValue>
+                    {(value) =>
+                      typeof value !== "string" || value === DEFAULT_VOICE_MODEL_OPTION
+                        ? defaultVoiceModelLabel
+                        : value
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={DEFAULT_VOICE_MODEL_OPTION}>
+                    {defaultVoiceModelLabel}
+                  </SelectItem>
+                  {voiceModelOptions(models, voiceModelSelection).map((m) => (
+                    <SelectItem key={m.model} value={m.model}>
+                      {m.model}{" "}
+                      <span className="text-muted-foreground text-xs">
+                        ({m.model_provider}
+                        {m.is_decommissioned ? ", decommissioned" : ""})
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {modelById(voiceModelSelection)?.is_decommissioned && (
+                <div
+                  role="alert"
+                  className="border-destructive/40 bg-destructive/10 flex items-start gap-2 rounded-md border p-3"
+                >
+                  <Info className="text-destructive mt-0.5 size-4 shrink-0" />
+                  <p className="text-sm">
+                    {voiceModelSelection} has been shut down by its provider. Voice
+                    calls with this agent fail until you choose another voice model.
+                  </p>
+                </div>
+              )}
+            </div>
 
-      <BuilderSection
-        title="System prompt"
-        description="Defines how the agent behaves."
-      >
-        <div className="relative">
-          <Textarea
-            ref={promptRef}
-            rows={10}
-            value={form.prompt}
-            onFocus={() => setPromptFocused(true)}
-            onBlur={() => setPromptFocused(false)}
-            onChange={(e) => setField("prompt", e.target.value)}
-            className={cn(
-              "min-h-64 font-mono text-sm",
-              promptCollapsed && "max-h-[28rem] overflow-hidden"
-            )}
-          />
-          {promptExpanded && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setPromptExpanded(false)}
-              className="text-muted-foreground hover:text-foreground bg-card/80 absolute top-2 right-2 h-7 backdrop-blur-sm"
-            >
-              <ChevronUp className="size-4" />
-              Show less
-            </Button>
-          )}
-        </div>
-        {(promptOverflows || promptExpanded) && (
-          <div className="flex justify-center">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setPromptExpanded((v) => !v)}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              {promptExpanded ? (
-                <>
+            <div className="space-y-2">
+              <Label>Voice</Label>
+              <p className="text-muted-foreground text-xs">
+                The voice your agent speaks with on calls. Click to select and hear a preview.
+              </p>
+              <RealtimeVoiceSelector
+                value={form.realtime_voice}
+                onChange={(v) => setField("realtime_voice", v)}
+              />
+            </div>
+          </BuilderSection>
+        </TabsContent>
+
+        <TabsContent value="prompt" keepMounted className="text-base">
+          <BuilderSection
+            title="System prompt"
+            description="Defines how the agent behaves."
+          >
+            <div className="relative">
+              <Textarea
+                ref={promptRef}
+                rows={10}
+                value={form.prompt}
+                onFocus={() => setPromptFocused(true)}
+                onBlur={() => setPromptFocused(false)}
+                onChange={(e) => setField("prompt", e.target.value)}
+                className={cn(
+                  "min-h-64 font-mono text-sm",
+                  promptCollapsed && "max-h-[28rem] overflow-hidden"
+                )}
+              />
+              {promptExpanded && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPromptExpanded(false)}
+                  className="text-muted-foreground hover:text-foreground bg-card/80 absolute top-2 right-2 h-7 backdrop-blur-sm"
+                >
                   <ChevronUp className="size-4" />
                   Show less
-                </>
-              ) : (
-                <>
-                  <ChevronDown className="size-4" />
-                  Show more
-                </>
+                </Button>
               )}
-            </Button>
-          </div>
-        )}
-      </BuilderSection>
-
-      <BuilderSection
-        title="Tools"
-        description="Tools the agent can call."
-        actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setAddToolOpen(true)}
-          >
-            <Plus className="size-4" />
-            Add tool
-          </Button>
-        }
-      >
-        {form.tools.length === 0 ? (
-          <p className="text-muted-foreground text-sm">
-            No tools attached yet.
-          </p>
-        ) : (
-          (() => {
-            const canCollapse = form.tools.length > TOOLS_COLLAPSED_LIMIT;
-            const visibleTools = toolsExpanded
-              ? form.tools
-              : form.tools.slice(0, TOOLS_COLLAPSED_LIMIT);
-            const hiddenCount = form.tools.length - visibleTools.length;
-            return (
-              <>
-                {canCollapse && toolsExpanded && (
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setToolsExpanded(false)}
-                      className="text-muted-foreground hover:text-foreground"
-                    >
+            </div>
+            {(promptOverflows || promptExpanded) && (
+              <div className="flex justify-center">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPromptExpanded((v) => !v)}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  {promptExpanded ? (
+                    <>
                       <ChevronUp className="size-4" />
                       Show less
-                    </Button>
-                  </div>
-                )}
-                <div className="min-w-0 space-y-2">
-                  {visibleTools.map((id) => {
-                    const t = toolsById.get(id);
-                    const linkable = t?.source === "custom";
-                    const cardClass = cn(
-                      "group border-border flex w-full min-w-0 items-start gap-3 rounded-md border p-3 transition-colors",
-                      linkable
-                        ? "hover:border-foreground/30 hover:bg-muted/30"
-                        : "hover:border-foreground/20"
-                    );
-                    const inner = (
-                      <>
-                        <div className="bg-muted text-primary mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md">
-                          <Wrench className="size-4" />
-                        </div>
-                        <div className="min-w-0 flex-1 overflow-hidden">
-                          {t ? (
-                            <>
-                              <div className="font-mono text-sm wrap-break-word break-all">
-                                <span className="text-foreground font-medium">
-                                  {t.name}
-                                </span>
-                                <span className="text-muted-foreground">(</span>
-                                {t.params.length > 0 && (
-                                  <span className="text-muted-foreground">
-                                    {t.params.map((p, i) => (
-                                      <span key={p.name}>
-                                        {i > 0 && ", "}
-                                        <span className="text-foreground/80">
-                                          {p.name}
-                                        </span>
-                                        {p.optional && "?"}
-                                      </span>
-                                    ))}
-                                  </span>
-                                )}
-                                <span className="text-muted-foreground">)</span>
-                              </div>
-                              <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                                {t.source === "default" && (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-muted-foreground"
-                                  >
-                                    Built-in
-                                  </Badge>
-                                )}
-                                <Badge
-                                  variant="secondary"
-                                  className="text-muted-foreground"
-                                >
-                                  {t.isClientSide ? "Client-side" : "Server-side"}
-                                </Badge>
-                              </div>
-                            </>
-                          ) : (
-                            <div className="text-muted-foreground font-mono text-sm break-all italic">
-                              unknown ({id.slice(0, 8)}…)
-                            </div>
-                          )}
-                        </div>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="size-4" />
+                      Show more
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
+          </BuilderSection>
+        </TabsContent>
+
+        <TabsContent value="tools" keepMounted className="text-base">
+          <BuilderSection
+            title="Tools"
+            description="Tools the agent can call."
+            actions={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAddToolOpen(true)}
+              >
+                <Plus className="size-4" />
+                Add tool
+              </Button>
+            }
+          >
+            {form.tools.length === 0 ? (
+              <p className="text-muted-foreground text-sm">
+                No tools attached yet.
+              </p>
+            ) : (
+              (() => {
+                const canCollapse = form.tools.length > TOOLS_COLLAPSED_LIMIT;
+                const visibleTools = toolsExpanded
+                  ? form.tools
+                  : form.tools.slice(0, TOOLS_COLLAPSED_LIMIT);
+                const hiddenCount = form.tools.length - visibleTools.length;
+                return (
+                  <>
+                    {canCollapse && toolsExpanded && (
+                      <div className="flex justify-end">
                         <Button
                           type="button"
                           variant="ghost"
-                          size="icon"
-                          aria-label="Remove tool"
-                          onClick={(e) => {
-                            // Stop the wrapping Link (for custom tools) from
-                            // navigating when the user is trying to detach
-                            // the tool from this agent.
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setField(
-                              "tools",
-                              form.tools.filter((other) => other !== id)
-                            );
-                          }}
-                          className="text-muted-foreground hover:text-destructive size-7 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                          size="sm"
+                          onClick={() => setToolsExpanded(false)}
+                          className="text-muted-foreground hover:text-foreground"
                         >
-                          <X className="size-4" />
-                        </Button>
-                      </>
-                    );
-                    return linkable ? (
-                      <Link
-                        key={id}
-                        href={`/app/tools/${id}`}
-                        className={cardClass}
-                      >
-                        {inner}
-                      </Link>
-                    ) : (
-                      <div key={id} className={cardClass}>
-                        {inner}
-                      </div>
-                    );
-                  })}
-                </div>
-                {canCollapse && (
-                  <div className="flex justify-center">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setToolsExpanded((v) => !v)}
-                      className="text-muted-foreground hover:text-foreground"
-                    >
-                      {toolsExpanded ? (
-                        <>
                           <ChevronUp className="size-4" />
                           Show less
-                        </>
-                      ) : (
-                        <>
-                          <ChevronDown className="size-4" />
-                          Show {hiddenCount} more
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                )}
-              </>
-            );
-          })()
-        )}
-      </BuilderSection>
+                        </Button>
+                      </div>
+                    )}
+                    <div className="min-w-0 space-y-2">
+                      {visibleTools.map((id) => {
+                        const t = toolsById.get(id);
+                        const linkable = t?.source === "custom";
+                        const cardClass = cn(
+                          "group border-border flex w-full min-w-0 items-start gap-3 rounded-md border p-3 transition-colors",
+                          linkable
+                            ? "hover:border-foreground/30 hover:bg-muted/30"
+                            : "hover:border-foreground/20"
+                        );
+                        const inner = (
+                          <>
+                            <div className="bg-muted text-primary mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md">
+                              <Wrench className="size-4" />
+                            </div>
+                            <div className="min-w-0 flex-1 overflow-hidden">
+                              {t ? (
+                                <>
+                                  <div className="font-mono text-sm wrap-break-word break-all">
+                                    <span className="text-foreground font-medium">
+                                      {t.name}
+                                    </span>
+                                    <span className="text-muted-foreground">(</span>
+                                    {t.params.length > 0 && (
+                                      <span className="text-muted-foreground">
+                                        {t.params.map((p, i) => (
+                                          <span key={p.name}>
+                                            {i > 0 && ", "}
+                                            <span className="text-foreground/80">
+                                              {p.name}
+                                            </span>
+                                            {p.optional && "?"}
+                                          </span>
+                                        ))}
+                                      </span>
+                                    )}
+                                    <span className="text-muted-foreground">)</span>
+                                  </div>
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                    {t.source === "default" && (
+                                      <Badge
+                                        variant="outline"
+                                        className="text-muted-foreground"
+                                      >
+                                        Built-in
+                                      </Badge>
+                                    )}
+                                    <Badge
+                                      variant="secondary"
+                                      className="text-muted-foreground"
+                                    >
+                                      {t.isClientSide ? "Client-side" : "Server-side"}
+                                    </Badge>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="text-muted-foreground font-mono text-sm break-all italic">
+                                  unknown ({id.slice(0, 8)}…)
+                                </div>
+                              )}
+                            </div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label="Remove tool"
+                              onClick={(e) => {
+                                // Stop the wrapping Link (for custom tools) from
+                                // navigating when the user is trying to detach
+                                // the tool from this agent.
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setField(
+                                  "tools",
+                                  form.tools.filter((other) => other !== id)
+                                );
+                              }}
+                              className="text-muted-foreground hover:text-destructive size-7 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                            >
+                              <X className="size-4" />
+                            </Button>
+                          </>
+                        );
+                        return linkable ? (
+                          <Link
+                            key={id}
+                            href={`/app/tools/${id}`}
+                            className={cardClass}
+                          >
+                            {inner}
+                          </Link>
+                        ) : (
+                          <div key={id} className={cardClass}>
+                            {inner}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {canCollapse && (
+                      <div className="flex justify-center">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setToolsExpanded((v) => !v)}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          {toolsExpanded ? (
+                            <>
+                              <ChevronUp className="size-4" />
+                              Show less
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="size-4" />
+                              Show {hiddenCount} more
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                );
+              })()
+            )}
+          </BuilderSection>
+        </TabsContent>
+
+        <TabsContent value="filesystems" keepMounted className="text-base">
+          <AgentFilesystemsSection
+            prompt={form.prompt}
+            tools={form.tools}
+            onChange={(next) => {
+              // Two setField calls: each reads the latest form, so both land.
+              if (next.prompt !== form.prompt) setField("prompt", next.prompt);
+              if (next.tools !== form.tools) setField("tools", next.tools);
+            }}
+          />
+        </TabsContent>
+
+        <TabsContent value="schedules" keepMounted className="text-base">
+          <AgentSchedulesSection
+            agentId={agent_id}
+            promptArgNames={form.prompt_arg_names}
+            usesPromptArgs={form.uses_prompt_args}
+          />
+        </TabsContent>
+
+        <TabsContent value="phone-numbers" keepMounted className="text-base">
+          <AgentPhoneNumberSection agentId={agent_id} />
+        </TabsContent>
+
+        <TabsContent value="mcp" keepMounted className="text-base">
+          <BuilderSection
+            title="MCP connections"
+            description="Expose the selected tools from connected MCP servers to this agent."
+            actions={
+              <Button asChild type="button" variant="outline" size="sm">
+                <Link href="/app/mcp-connections">
+                  <Plug className="size-4" />
+                  Manage
+                </Link>
+              </Button>
+            }
+          >
+            {mcpConnections.length === 0 ? (
+              <p className="text-muted-foreground text-sm">
+                No MCP connections yet.{" "}
+                <Link
+                  href="/app/mcp-connections/new"
+                  className="text-foreground underline underline-offset-2 hover:text-foreground/80"
+                >
+                  Connect an MCP server
+                </Link>{" "}
+                to make its tools available.
+              </p>
+            ) : (
+              <div className="min-w-0 space-y-2">
+                {mcpConnections.map((c) => {
+                  const attached = form.mcp_connections.includes(c.mcp_connection_id);
+                  return (
+                    <div
+                      key={c.mcp_connection_id}
+                      className="border-border flex w-full min-w-0 items-start gap-3 rounded-md border p-3"
+                    >
+                      <div className="bg-muted text-primary mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md">
+                        <Plug className="size-4" />
+                      </div>
+                      <div className="min-w-0 flex-1 overflow-hidden">
+                        <div className="text-foreground text-sm font-medium break-words">
+                          {c.name}
+                        </div>
+                        <div
+                          className="text-muted-foreground truncate text-xs"
+                          title={c.mcp_url}
+                        >
+                          {c.mcp_url}
+                        </div>
+                        <div className="mt-1.5">
+                          <Badge variant="secondary" className="text-muted-foreground">
+                            {c.selected_tools.length}{" "}
+                            {c.selected_tools.length === 1 ? "tool" : "tools"}
+                          </Badge>
+                        </div>
+                      </div>
+                      <Switch
+                        checked={attached}
+                        aria-label={`Attach ${c.name}`}
+                        className="mt-0.5 shrink-0"
+                        onCheckedChange={(v) =>
+                          setField(
+                            "mcp_connections",
+                            v
+                              ? [...form.mcp_connections, c.mcp_connection_id]
+                              : form.mcp_connections.filter(
+                                  (id) => id !== c.mcp_connection_id
+                                )
+                          )
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </BuilderSection>
+        </TabsContent>
+
+        <TabsContent value="settings" keepMounted className="space-y-6 text-base">
+          <BuilderSection title="Configuration">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label>Public</Label>
+                <p className="text-muted-foreground text-xs">
+                  Allow access without authentication.
+                </p>
+              </div>
+              <Switch
+                checked={form.is_public}
+                onCheckedChange={(v) => setField("is_public", v)}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label>Agent speaks first</Label>
+                <p className="text-muted-foreground text-xs">
+                  Send an initial message when context is created.
+                </p>
+              </div>
+              <Switch
+                checked={form.agent_speaks_first}
+                onCheckedChange={(v) => setField("agent_speaks_first", v)}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label>Uses prompt arguments</Label>
+                <p className="text-muted-foreground text-xs">
+                  Template variables passed in at context creation.
+                </p>
+              </div>
+              <Switch
+                checked={form.uses_prompt_args}
+                onCheckedChange={(v) => setField("uses_prompt_args", v)}
+              />
+            </div>
+            {form.uses_prompt_args && (
+              <div className="space-y-1.5">
+                <Label htmlFor="args">Argument names (comma-separated)</Label>
+                <Input
+                  id="args"
+                  value={form.prompt_arg_names.join(", ")}
+                  onChange={(e) =>
+                    setField(
+                      "prompt_arg_names",
+                      e.target.value
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                    )
+                  }
+                />
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label htmlFor="voice-id">Voice ID</Label>
+              <Input
+                id="voice-id"
+                value={form.voice_id ?? ""}
+                onChange={(e) =>
+                  setField("voice_id", e.target.value || null)
+                }
+                placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
+              />
+              <p className="text-muted-foreground text-xs">
+                Browse the{" "}
+                <a
+                  href="https://elevenlabs.io/app/voice-library"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-foreground underline underline-offset-2 hover:text-foreground/80 inline-flex items-center gap-0.5"
+                >
+                  ElevenLabs Voice Library
+                  <ExternalLink className="inline size-3" />
+                </a>{" "}
+                to find a voice, then copy its ID and paste it here.
+              </p>
+            </div>
+          </BuilderSection>
+
+          <BuilderSection title="Danger zone" className="border-destructive/40">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label>Delete agent</Label>
+                <p className="text-muted-foreground text-xs">Irreversible.</p>
+              </div>
+              <Button
+                variant="destructive"
+                onClick={() => setDeleteConfirmOpen(true)}
+                disabled={deleting}
+              >
+                <Trash2 className="size-4" />
+                Delete
+              </Button>
+            </div>
+          </BuilderSection>
+        </TabsContent>
+      </Tabs>
 
       <AddToolDialog
         open={addToolOpen}
@@ -2049,196 +2348,6 @@ export default function AgentBuilderPage() {
         attachedIds={form.tools}
         onChangeAttached={(ids) => setField("tools", ids)}
       />
-
-      <AgentFilesystemsSection
-        prompt={form.prompt}
-        tools={form.tools}
-        onChange={(next) => {
-          // Two setField calls: each reads the latest form, so both land.
-          if (next.prompt !== form.prompt) setField("prompt", next.prompt);
-          if (next.tools !== form.tools) setField("tools", next.tools);
-        }}
-      />
-
-      <AgentSchedulesSection
-        agentId={agent_id}
-        promptArgNames={form.prompt_arg_names}
-        usesPromptArgs={form.uses_prompt_args}
-      />
-
-      <AgentPhoneNumberSection agentId={agent_id} />
-
-      <BuilderSection
-        title="MCP connections"
-        description="Expose the selected tools from connected MCP servers to this agent."
-        actions={
-          <Button asChild type="button" variant="outline" size="sm">
-            <Link href="/app/mcp-connections">
-              <Plug className="size-4" />
-              Manage
-            </Link>
-          </Button>
-        }
-      >
-        {mcpConnections.length === 0 ? (
-          <p className="text-muted-foreground text-sm">
-            No MCP connections yet.{" "}
-            <Link
-              href="/app/mcp-connections/new"
-              className="text-foreground underline underline-offset-2 hover:text-foreground/80"
-            >
-              Connect an MCP server
-            </Link>{" "}
-            to make its tools available.
-          </p>
-        ) : (
-          <div className="min-w-0 space-y-2">
-            {mcpConnections.map((c) => {
-              const attached = form.mcp_connections.includes(c.mcp_connection_id);
-              return (
-                <div
-                  key={c.mcp_connection_id}
-                  className="border-border flex w-full min-w-0 items-start gap-3 rounded-md border p-3"
-                >
-                  <div className="bg-muted text-primary mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md">
-                    <Plug className="size-4" />
-                  </div>
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    <div className="text-foreground text-sm font-medium break-words">
-                      {c.name}
-                    </div>
-                    <div
-                      className="text-muted-foreground truncate text-xs"
-                      title={c.mcp_url}
-                    >
-                      {c.mcp_url}
-                    </div>
-                    <div className="mt-1.5">
-                      <Badge variant="secondary" className="text-muted-foreground">
-                        {c.selected_tools.length}{" "}
-                        {c.selected_tools.length === 1 ? "tool" : "tools"}
-                      </Badge>
-                    </div>
-                  </div>
-                  <Switch
-                    checked={attached}
-                    aria-label={`Attach ${c.name}`}
-                    className="mt-0.5 shrink-0"
-                    onCheckedChange={(v) =>
-                      setField(
-                        "mcp_connections",
-                        v
-                          ? [...form.mcp_connections, c.mcp_connection_id]
-                          : form.mcp_connections.filter(
-                              (id) => id !== c.mcp_connection_id
-                            )
-                      )
-                    }
-                  />
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </BuilderSection>
-
-      <BuilderSection title="Configuration">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <Label>Public</Label>
-            <p className="text-muted-foreground text-xs">
-              Allow access without authentication.
-            </p>
-          </div>
-          <Switch
-            checked={form.is_public}
-            onCheckedChange={(v) => setField("is_public", v)}
-          />
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <Label>Agent speaks first</Label>
-            <p className="text-muted-foreground text-xs">
-              Send an initial message when context is created.
-            </p>
-          </div>
-          <Switch
-            checked={form.agent_speaks_first}
-            onCheckedChange={(v) => setField("agent_speaks_first", v)}
-          />
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <Label>Uses prompt arguments</Label>
-            <p className="text-muted-foreground text-xs">
-              Template variables passed in at context creation.
-            </p>
-          </div>
-          <Switch
-            checked={form.uses_prompt_args}
-            onCheckedChange={(v) => setField("uses_prompt_args", v)}
-          />
-        </div>
-        {form.uses_prompt_args && (
-          <div className="space-y-1.5">
-            <Label htmlFor="args">Argument names (comma-separated)</Label>
-            <Input
-              id="args"
-              value={form.prompt_arg_names.join(", ")}
-              onChange={(e) =>
-                setField(
-                  "prompt_arg_names",
-                  e.target.value
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                )
-              }
-            />
-          </div>
-        )}
-        <div className="space-y-1.5">
-          <Label htmlFor="voice-id">Voice ID</Label>
-          <Input
-            id="voice-id"
-            value={form.voice_id ?? ""}
-            onChange={(e) =>
-              setField("voice_id", e.target.value || null)
-            }
-            placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
-          />
-          <p className="text-muted-foreground text-xs">
-            Browse the{" "}
-            <a
-              href="https://elevenlabs.io/app/voice-library"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-foreground underline underline-offset-2 hover:text-foreground/80 inline-flex items-center gap-0.5"
-            >
-              ElevenLabs Voice Library
-              <ExternalLink className="inline size-3" />
-            </a>{" "}
-            to find a voice, then copy its ID and paste it here.
-          </p>
-        </div>
-      </BuilderSection>
-
-      <BuilderSection title="Danger zone" className="border-destructive/40">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <Label>Delete agent</Label>
-            <p className="text-muted-foreground text-xs">Irreversible.</p>
-          </div>
-          <Button
-            variant="destructive"
-            onClick={() => setDeleteConfirmOpen(true)}
-            disabled={deleting}
-          >
-            <Trash2 className="size-4" />
-            Delete
-          </Button>
-        </div>
-      </BuilderSection>
 
       <ConfirmDialog
         open={deleteConfirmOpen}

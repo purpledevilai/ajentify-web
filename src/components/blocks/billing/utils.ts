@@ -11,6 +11,29 @@ export function computeBalance(
   return billing.total_transactions - billing.total_usage;
 }
 
+/** What the balance is called, by subscription state (see `BalanceCard`). */
+export function balanceLabel(status: ApiBilling["subscription_status"]): string {
+  if (status === "none") return "Free trial credit";
+  if (status === "canceled") return "Remaining credit";
+  return "Available credit";
+}
+
+/** Below this many USD the balance is shown as running low. */
+export const LOW_BALANCE_USD = 2;
+
+export type BalanceLevel = "ok" | "low" | "empty";
+
+/**
+ * `empty` at zero or below: that is where the backend starts refusing
+ * requests (`has_positive_balance`), unless the organization is exempt, which
+ * the API does not tell the front end. `low` under `LOW_BALANCE_USD`.
+ */
+export function balanceLevel(balance: number): BalanceLevel {
+  if (balance <= 0) return "empty";
+  if (balance < LOW_BALANCE_USD) return "low";
+  return "ok";
+}
+
 /** Format a unix-seconds timestamp as a human date, or an em dash if absent. */
 export function formatUnixDate(unix: number | null | undefined): string {
   if (!unix) return "—";

@@ -3,6 +3,7 @@
 import { OrgSwitcher } from "./org-switcher";
 import { UserMenu } from "./user-menu";
 import { MobileSidebar } from "./mobile-sidebar";
+import { BalancePill } from "./billing/balance-pill";
 import { ThemeToggle } from "@/components/primitives/theme-toggle";
 import { AjChatToggle } from "@/components/primitives/aj-chat-toggle";
 
@@ -13,7 +14,8 @@ export function TopBar() {
         <MobileSidebar />
         <OrgSwitcher />
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
+        <BalancePill />
         <AjChatToggle />
         <ThemeToggle />
         <UserMenu />
